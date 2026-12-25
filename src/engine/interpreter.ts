@@ -220,7 +220,7 @@ export class Interpreter {
     if (this.frames.length >= this.maxDepth) {
       throw new RuntimeFault(
         "STACK_OVERFLOW",
-        `Dépassement de pile : plus de ${this.maxDepth} appels imbriqués (récursion infinie ?).`,
+        `Plus de ${this.maxDepth} appels imbriqués : il manque sans doute une condition d'arrêt.`,
         null,
         callLine,
       );
@@ -292,7 +292,7 @@ export class Interpreter {
     if (options.force !== true && this.snapshots.length >= this.maxSnapshots) {
       throw new RuntimeFault(
         "STEP_LIMIT",
-        `Limite de ${this.maxSnapshots} pas atteinte : boucle infinie ?`,
+        `Plus de ${this.maxSnapshots} pas exécutés : vérifie la condition de sortie de ta boucle.`,
         null,
         line,
       );
@@ -315,7 +315,7 @@ export class Interpreter {
   private tick(node: SyntaxNode): void {
     this.ticks++;
     if (this.ticks > this.maxTicks) {
-      throw new RuntimeFault("STEP_LIMIT", "Programme trop long : boucle infinie ?", node, this.line);
+      throw new RuntimeFault("STEP_LIMIT", "Trop d'opérations exécutées : vérifie la condition de sortie de ta boucle.", node, this.line);
     }
   }
 
@@ -746,7 +746,7 @@ export class Interpreter {
   }
 
   private divisionByZero(node: SyntaxNode): RuntimeFault {
-    return new RuntimeFault("DIVISION_BY_ZERO", "Division par zéro.", node, this.line);
+    return new RuntimeFault("DIVISION_BY_ZERO", "Le diviseur vaut 0.", node, this.line);
   }
 
   private evalUpdate(node: SyntaxNode): number {

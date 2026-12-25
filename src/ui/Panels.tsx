@@ -1,0 +1,86 @@
+import type { Snapshot } from "../trace/trace";
+import { changedVariables, describeEvent, errorTitle, formatValue } from "./describe";
+
+type StepProps = { snapshot: Snapshot; previous: Snapshot | undefined };
+
+/** « Ce qui vient de se passer » : une phrase par événement du pas courant. */
+export function EventsPanel({
+  snapshot,
+  total,
+}: {
+  snapshot: Snapshot;
+  total: number;
+}) {
+  const failed = snapshot.events.some((e) => e.type === "ERROR");
+  return (
+    <section className="panel" aria-label="Ce qui se passe">
+      <h2>
+        Pas {snapshot.step + 1} / {total} <span className="muted">· ligne {snapshot.line}</span>
+      </h2>
+      {snapshot.events.length === 0 ? (
+        <p className="muted">Évaluation de la ligne {snapshot.line} (aucune mémoire modifiée).</p>
+      ) : (
+        <ul className="events">
+          {snapshot.events.map((event, i) => (
+            <li key={i} className={event.type === "ERROR" ? "event-error" : undefined}>
+              {event.type === "ERROR" ? <strong>{errorTitle(event.code)}.</strong> : null}{" "}
+              {event.type === "ERROR" ? event.message : describeEvent(event)}
+            </li>
+          ))}
+        </ul>
+      )}
+      {failed ? <p className="muted">Le programme s'arrête ici.</p> : null}
+    </section>
+  );
+}
+
+/** La pile d'appels : la fonction en cours est tout en haut. */
+export function CallStackPanel({ snapshot, previous }: StepProps) {
+  const changed = changedVariables(previous, snapshot);
+  const frames = [...snapshot.stack].reverse();
+  return (
+    <section className="panel" aria-label="Pile d'appels">
+      <h2>Pile d'appels</h2>
+      {frames.length === 0 ? (
+        <p className="muted">Le programme est terminé : plus aucun cadre sur la pile.</p>
+      ) : (
+        <div className="frames">
+          {frames.map((frame, index) => (
+            <div key={frame.id} className={index === 0 ? "frame frame-top" : "frame"}>
+              <div className="frame-head">
+                <strong>{frame.name}()</strong>
+                <span className="muted">
+                  cadre n°{frame.id} · {index === 0 ? "en cours" : `en pause, ligne ${frame.line}`}
+                </span>
+              </div>
+              {Object.keys(frame.variables).length === 0 ? (
+                <p className="muted small">aucune variable</p>
+              ) : (
+                <table>
+                  <tbody>
+                    {Object.entries(frame.variables).map(([name, value]) => (
+                      <tr key={name} className={changed.has(`${frame.id}:${name}`) ? "changed" : undefined}>
+                        <th scope="row">{name}</th>
+                        <td>{formatValue(value)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function ConsolePanel({ snapshot }: { snapshot: Snapshot }) {
+  const text = snapshot.stdout.join("");
+  return (
+    <section className="panel" aria-label="Console">
+      <h2>Console</h2>
+      <pre className="console">{text === "" ? <span className="muted">(rien d'affiché pour l'instant)</span> : text}</pre>
+    </section>
+  );
+}
