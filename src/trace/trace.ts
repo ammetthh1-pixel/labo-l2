@@ -28,6 +28,8 @@ export type Frame = {
   variables: Record<string, Value>;
   /** Ligne source en cours d'exécution dans CE cadre. */
   line: number;
+  /** Adresse simulée de chaque variable (cible des pointeurs). */
+  addresses?: Record<string, Address>;
 };
 
 /** Bloc réservé par malloc. Conservé après free (freed = true) pour révéler les pointeurs fous. */
@@ -48,6 +50,7 @@ export type WriteTarget =
 
 export type ErrorCode =
   | "NULL_DEREFERENCE"
+  | "DANGLING_POINTER"
   | "USE_AFTER_FREE"
   | "DOUBLE_FREE"
   | "INVALID_FREE"

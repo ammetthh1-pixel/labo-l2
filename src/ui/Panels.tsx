@@ -38,6 +38,10 @@ export function EventsPanel({
 export function CallStackPanel({ snapshot, previous }: StepProps) {
   const changed = changedVariables(previous, snapshot);
   const frames = [...snapshot.stack].reverse();
+  const names = new Map<number, string>();
+  for (const f of snapshot.stack) {
+    for (const [name, address] of Object.entries(f.addresses ?? {})) names.set(address, `${name} de ${f.name}()`);
+  }
   return (
     <section className="panel" aria-label="Pile d'appels">
       <h2>Pile d'appels</h2>
@@ -61,7 +65,15 @@ export function CallStackPanel({ snapshot, previous }: StepProps) {
                     {Object.entries(frame.variables).map(([name, value]) => (
                       <tr key={name} className={changed.has(`${frame.id}:${name}`) ? "changed" : undefined}>
                         <th scope="row">{name}</th>
-                        <td>{formatValue(value)}</td>
+                        <td>
+                          {formatValue(value)}
+                          {value.kind === "pointer" && value.address !== null ? (
+                            <span className="muted"> ({names.get(value.address) ?? "variable disparue"})</span>
+                          ) : null}
+                        </td>
+                        <td className="muted">
+                          {frame.addresses ? `0x${frame.addresses[name].toString(16)}` : null}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

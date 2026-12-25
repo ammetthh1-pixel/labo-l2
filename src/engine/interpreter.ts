@@ -10,11 +10,11 @@ import type {
 import type { Diagnostic, RunOptions } from "./types";
 
 type SyntaxNode = Parser.SyntaxNode;
-type CType = "int" | "char";
-type FnType = CType | "void";
+type CType = "int" | "char" | "int*" | "char*" | "int**" | "char**";
+type FnType = "int" | "char" | "void";
 
 /** Variable locale. `value === null` signifie « déclarée mais jamais initialisée ». */
-type Variable = { type: CType; value: number | null };
+type Variable = { type: CType; value: number | null; address: number; name: string; frameId: number };
 
 /** Comment une instruction se termine : permet break / continue / return sans exceptions. */
 type Flow = "normal" | "break" | "continue" | "return";
@@ -79,6 +79,9 @@ export class Interpreter {
   /** La pile d'appels : le dernier élément est la fonction en cours d'exécution. */
   private frames: FrameState[] = [];
   private nextFrameId = 1;
+  /** Variables vivantes, indexées par leur adresse simulée. */
+  private memory = new Map<number, Variable>();
+  private nextAddress = 0x7000;
   /** Valeur renvoyée par le dernier appel terminé (null : void, ou aucun return). */
   private lastReturn: number | null = null;
 
@@ -198,19 +201,24 @@ export class Interpreter {
       if (item.namedChildren.some((c) => c.type === "type_qualifier")) {
         throw unsupported("Les qualificatifs (const…)", item);
       }
-      const declarator = item.childForFieldName("declarator");
+      let type: CType = typeText;
+      let declarator = item.childForFieldName("declarator");
+      while (declarator?.type === "pointer_declarator") {
+        type = this.pointerTo(type, declarator);
+        declarator = declarator.childForFieldName("declarator");
+      }
       if (declarator === null) {
         if (requireNames) throw new CompileIssue("Un paramètre doit avoir un nom.", item);
-        params.push({ name: "", type: typeText });
+        params.push({ name: "", type });
         continue;
       }
       if (declarator.type !== "identifier") {
-        throw unsupported("Les paramètres de type pointeur ou tableau", item);
+        throw unsupported("Les paramètres de type tableau", item);
       }
       if (params.some((p) => p.name === declarator.text)) {
         throw new CompileIssue(`Le paramètre « ${declarator.text} » est déclaré deux fois.`, item);
       }
-      params.push({ name: declarator.text, type: typeText });
+      params.push({ name: declarator.text, type });
     }
     return params;
   }
@@ -240,8 +248,8 @@ export class Interpreter {
     this.frames.push(frame);
     this.pending.push({ type: "CALL", functionName: fn.name, frameId: frame.id });
     fn.params.forEach((param, i) => {
-      const variable: Variable = { type: param.type, value: this.truncate(param.type, args[i]) };
-      frame.scopes[0].set(param.name, variable);
+      const variable = this.allocate(frame, frame.scopes[0], param.name, param.type);
+      variable.value = this.truncate(param.type, args[i]);
       this.pending.push({
         type: "WRITE",
         target: { location: "stack", frameId: frame.id, name: param.name },
@@ -267,6 +275,7 @@ export class Interpreter {
       event.returnValue = this.valueOf(frame.fn.returnType, value);
     }
     this.pending.push(event);
+    frame.scopes.forEach((s) => this.release(s));
     this.frames.pop();
     this.lastReturn = value;
     // « paused » : la ligne affichée pour l'appelant reste celle de l'appel.
@@ -321,13 +330,15 @@ export class Interpreter {
 
   private buildFrame(frame: FrameState): Frame {
     const variables: Record<string, Value> = {};
+    const addresses: Record<string, number> = {};
     // Du bloc le plus extérieur au plus intérieur : une variable interne masque l'externe.
     for (const scope of frame.scopes) {
       for (const [name, variable] of scope) {
         variables[name] = this.toValue(variable);
+        addresses[name] = variable.address;
       }
     }
-    return { id: frame.id, name: frame.fn.name, variables, line: frame.line };
+    return { id: frame.id, name: frame.fn.name, variables, addresses, line: frame.line };
   }
 
   private toValue(variable: Variable): Value {
@@ -336,6 +347,7 @@ export class Interpreter {
   }
 
   private valueOf(type: CType, n: number): Value {
+    if (type.endsWith("*")) return { kind: "pointer", address: n === 0 ? null : n };
     return type === "char"
       ? { kind: "char", value: String.fromCharCode(n & 0xff) }
       : { kind: "int", value: n };
@@ -368,7 +380,7 @@ export class Interpreter {
         try {
           return this.execBody(node);
         } finally {
-          scopes.pop();
+          this.release(scopes.pop());
         }
       }
 
@@ -444,6 +456,7 @@ export class Interpreter {
           if (expr === null) {
             throw new CompileIssue(`return sans valeur dans la fonction « ${fn.name} » (type ${fn.returnType}).`, node);
           }
+          this.checkType(fn.returnType, expr);
           value = this.truncate(fn.returnType, this.evalExpr(expr));
         }
         this.finishFrame(line, value);
@@ -495,7 +508,7 @@ export class Interpreter {
         }
       }
     } finally {
-      scopes.pop();
+      this.release(scopes.pop());
     }
   }
 
@@ -509,32 +522,29 @@ export class Interpreter {
     }
 
     for (const declarator of node.childrenForFieldName("declarator")) {
-      let nameNode: SyntaxNode | null = null;
+      let target: SyntaxNode | null = declarator;
       let initializer: SyntaxNode | null = null;
-
-      if (declarator.type === "identifier") {
-        nameNode = declarator;
-      } else if (declarator.type === "init_declarator") {
-        nameNode = declarator.childForFieldName("declarator");
+      if (declarator.type === "init_declarator") {
+        target = declarator.childForFieldName("declarator");
         initializer = declarator.childForFieldName("value");
-        if (nameNode?.type !== "identifier") {
-          throw unsupported("Cette déclaration (pointeur ou tableau)", declarator);
-        }
-      } else {
-        throw unsupported("Cette déclaration (pointeur ou tableau)", declarator);
       }
-      if (nameNode === null) throw unsupported("Cette déclaration", declarator);
+      let type: CType = typeName;
+      while (target?.type === "pointer_declarator") {
+        type = this.pointerTo(type, target);
+        target = target.childForFieldName("declarator");
+      }
+      if (target?.type !== "identifier") throw unsupported("Cette déclaration (tableau)", declarator);
 
       const frame = this.top;
-      const name = nameNode.text;
+      const name = target.text;
       const scope = frame.scopes[frame.scopes.length - 1];
       if (scope.has(name)) {
-        throw new CompileIssue(`La variable « ${name} » est déjà déclarée dans ce bloc.`, nameNode);
+        throw new CompileIssue(`La variable « ${name} » est déjà déclarée dans ce bloc.`, target);
       }
-      const variable: Variable = { type: typeName, value: null };
-      scope.set(name, variable);
+      const variable = this.allocate(frame, scope, name, type);
 
       if (initializer !== null) {
+        this.checkType(variable.type, initializer);
         variable.value = this.truncate(variable.type, this.evalExpr(initializer));
       }
       this.pending.push({
@@ -557,12 +567,56 @@ export class Interpreter {
     throw new CompileIssue(`La variable « ${name} » n'est pas déclarée.`, node);
   }
 
-  private readVariable(node: SyntaxNode): number {
-    const variable = this.lookup(node.text, node);
+  private allocate(frame: FrameState, scope: Map<string, Variable>, name: string, type: CType): Variable {
+    const variable: Variable = { type, value: null, address: this.nextAddress, name, frameId: frame.id };
+    this.nextAddress += type.endsWith("*") ? 8 : 4;
+    scope.set(name, variable);
+    this.memory.set(variable.address, variable);
+    return variable;
+  }
+
+  /** Fin de portée : les adresses deviennent invalides (et ne sont jamais réutilisées). */
+  private release(scope: Map<string, Variable> | undefined): void {
+    scope?.forEach((v) => this.memory.delete(v.address));
+  }
+
+  private pointerTo(type: CType, node: SyntaxNode): CType {
+    const result = `${type}*`;
+    if (result !== "int*" && result !== "char*" && result !== "int**" && result !== "char**") {
+      throw unsupported("Plus de deux niveaux de pointeurs", node);
+    }
+    return result;
+  }
+
+  /** « lvalue » : la case mémoire désignée par x, *p, (x) ou **pp. */
+  private locate(node: SyntaxNode): Variable {
+    if (node.type === "identifier") return this.lookup(node.text, node);
+    if (node.type === "parenthesized_expression" && node.namedChild(0) !== null) {
+      return this.locate(node.namedChild(0) as SyntaxNode);
+    }
+    const arg = node.childForFieldName("argument");
+    if (node.type !== "pointer_expression" || node.childForFieldName("operator")?.text !== "*" || arg === null) {
+      throw unsupported("L'écriture ailleurs que dans une variable ou via *p (tableaux, struct)", node);
+    }
+    if (!this.typeOf(arg).endsWith("*")) {
+      throw new CompileIssue(`« * » s'applique à un pointeur, pas à « ${arg.text} ».`, node);
+    }
+    const address = this.evalExpr(arg);
+    if (address === 0) {
+      throw new RuntimeFault("NULL_DEREFERENCE", `« ${arg.text} » vaut NULL : il ne désigne aucune case.`, node, this.line);
+    }
+    const target = this.memory.get(address);
+    if (target === undefined) {
+      throw new RuntimeFault("DANGLING_POINTER", `« ${arg.text} » désigne une variable qui n'existe plus.`, node, this.line);
+    }
+    return target;
+  }
+
+  private read(variable: Variable, node: SyntaxNode): number {
     if (variable.value === null) {
       throw new RuntimeFault(
         "UNINITIALIZED_READ",
-        `La variable « ${node.text} » est lue avant d'avoir reçu une valeur.`,
+        `La variable « ${variable.name} » est lue avant d'avoir reçu une valeur.`,
         node,
         this.line,
       );
@@ -570,15 +624,58 @@ export class Interpreter {
     return variable.value;
   }
 
-  private writeVariable(node: SyntaxNode, raw: number): number {
-    const variable = this.lookup(node.text, node);
+  private write(variable: Variable, raw: number): number {
     variable.value = this.truncate(variable.type, raw);
     this.pending.push({
       type: "WRITE",
-      target: { location: "stack", frameId: this.top.id, name: node.text },
+      target: { location: "stack", frameId: variable.frameId, name: variable.name },
       value: this.toValue(variable),
     });
     return variable.value;
+  }
+
+  /** Type statique d'une expression, juste assez précis pour les pointeurs. */
+  private typeOf(node: SyntaxNode): CType | "null" {
+    const field = (name: string) => node.childForFieldName(name) as SyntaxNode;
+    switch (node.type) {
+      case "null":
+        return "null";
+      case "number_literal":
+        return Number(node.text) === 0 ? "null" : "int";
+      case "identifier":
+        return node.text === "NULL" ? "null" : this.lookup(node.text, node).type;
+      case "parenthesized_expression":
+        return this.typeOf(node.namedChild(0) as SyntaxNode);
+      case "pointer_expression": {
+        const inner = this.typeOf(field("argument"));
+        if (field("operator").text === "&") return this.pointerTo(inner === "null" ? "int" : inner, node);
+        if (!inner.endsWith("*")) throw new CompileIssue("« * » s'applique seulement à un pointeur.", node);
+        return inner.slice(0, -1) as CType;
+      }
+      case "assignment_expression":
+      case "update_expression":
+        return this.typeOf(node.childForFieldName("left") ?? field("argument"));
+      case "conditional_expression":
+        return this.typeOf(field("consequence"));
+      case "comma_expression":
+        return this.typeOf(field("right"));
+      default:
+        return "int";
+    }
+  }
+
+  private checkType(expected: CType, node: SyntaxNode): void {
+    const actual = this.typeOf(node);
+    const isPointer = expected.endsWith("*");
+    const ok = isPointer ? actual === expected || actual === "null" : !actual.endsWith("*");
+    if (!ok) {
+      const shown = actual === "null" ? "0 / NULL" : actual;
+      throw new CompileIssue(`Types incompatibles : « ${expected} » attendu, « ${shown} » reçu.`, node);
+    }
+  }
+
+  private forbidPointer(node: SyntaxNode): void {
+    if (this.typeOf(node).endsWith("*")) throw unsupported("Le calcul sur les pointeurs", node);
   }
 
   /** Simule la taille des types C : int sur 32 bits, char sur 8 bits (signé). */
@@ -600,8 +697,18 @@ export class Interpreter {
         return text.charCodeAt(0);
       }
 
+      case "null":
+        return 0;
+
       case "identifier":
-        return this.readVariable(node);
+        if (node.text === "NULL") return 0;
+        return this.read(this.lookup(node.text, node), node);
+
+      case "pointer_expression": {
+        const arg = node.childForFieldName("argument") as SyntaxNode;
+        if (node.childForFieldName("operator")?.text === "&") return this.locate(arg).address;
+        return this.read(this.locate(node), node);
+      }
 
       case "parenthesized_expression": {
         const inner = node.namedChild(0);
@@ -673,6 +780,7 @@ export class Interpreter {
     const op = node.childForFieldName("operator")?.text;
     const arg = node.childForFieldName("argument");
     if (arg === null || op === undefined) throw unsupported("Cet opérateur", node);
+    if (op !== "!") this.forbidPointer(arg);
     switch (op) {
       case "-":
         return -this.evalExpr(arg) | 0;
@@ -699,6 +807,10 @@ export class Interpreter {
     if (op === "&&") return this.evalExpr(leftNode) !== 0 && this.evalExpr(rightNode) !== 0 ? 1 : 0;
     if (op === "||") return this.evalExpr(leftNode) !== 0 || this.evalExpr(rightNode) !== 0 ? 1 : 0;
 
+    if (op !== "==" && op !== "!=") {
+      this.forbidPointer(leftNode);
+      this.forbidPointer(rightNode);
+    }
     const l = this.evalExpr(leftNode);
     const r = this.evalExpr(rightNode);
     return this.applyOperator(op, l, r, node);
@@ -752,11 +864,11 @@ export class Interpreter {
   private evalUpdate(node: SyntaxNode): number {
     const arg = node.childForFieldName("argument");
     const op = node.childForFieldName("operator");
-    if (arg === null || op === null || arg.type !== "identifier") {
-      throw unsupported("Cet incrément/décrément", node);
-    }
-    const old = this.readVariable(arg);
-    const updated = this.writeVariable(arg, op.text === "++" ? old + 1 : old - 1);
+    if (arg === null || op === null) throw unsupported("Cet incrément/décrément", node);
+    this.forbidPointer(arg);
+    const variable = this.locate(arg);
+    const old = this.read(variable, arg);
+    const updated = this.write(variable, op.text === "++" ? old + 1 : old - 1);
     const isPrefix = op.startIndex < arg.startIndex;
     return isPrefix ? updated : old;
   }
@@ -766,18 +878,18 @@ export class Interpreter {
     const right = node.childForFieldName("right");
     const op = node.childForFieldName("operator")?.text;
     if (left === null || right === null || op === undefined) throw unsupported("Cette affectation", node);
-    if (left.type !== "identifier") {
-      throw unsupported("L'affectation vers autre chose qu'une variable (pointeurs, tableaux)", node);
-    }
-
     if (op === "=") {
-      return this.writeVariable(left, this.evalExpr(right));
+      this.checkType(this.typeOf(left) as CType, right);
+      // La valeur (à droite) est calculée avant de choisir la case.
+      const value = this.evalExpr(right);
+      return this.write(this.locate(left), value);
     }
     // Affectations composées : +=, -=, *=, /=, %=, &=, |=, ^=, <<=, >>=
-    const binary = op.slice(0, -1);
-    const current = this.readVariable(left);
-    const value = this.applyOperator(binary, current, this.evalExpr(right), node);
-    return this.writeVariable(left, value);
+    this.forbidPointer(left);
+    this.forbidPointer(right);
+    const variable = this.locate(left);
+    const current = this.read(variable, left);
+    return this.write(variable, this.applyOperator(op.slice(0, -1), current, this.evalExpr(right), node));
   }
 
   // ===================================================================
@@ -812,7 +924,10 @@ export class Interpreter {
       );
     }
     // Les arguments sont évalués dans l'appelant, de gauche à droite, et passés PAR VALEUR.
-    const values = argNodes.map((arg) => this.evalExpr(arg));
+    const values = argNodes.map((arg, i) => {
+      this.checkType(callee.params[i].type, arg);
+      return this.evalExpr(arg);
+    });
     return this.invoke(callee, values, node.startPosition.row + 1);
   }
 

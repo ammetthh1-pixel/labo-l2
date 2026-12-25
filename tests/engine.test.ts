@@ -158,7 +158,7 @@ describe("diagnostics (avant exécution)", () => {
   });
 
   it("fonctionnalités des étapes suivantes : message clair", async () => {
-    const pointer = failure(await runC("int main() { int *p = 0; return 0; }", config));
+    const pointer = failure(await runC("int main() { float f; return 0; }", config));
     expect(pointer[0].message).toContain("pas encore supporté");
     const global = failure(await runC("int g = 1;\nint main() { return 0; }", config));
     expect(global[0].message).toContain("variables globales");

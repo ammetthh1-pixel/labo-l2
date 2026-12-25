@@ -10,6 +10,37 @@ export type Example = {
 
 export const EXAMPLES: Example[] = [
   {
+    id: "echange",
+    title: "Pointeurs : échanger deux variables",
+    code: `#include <stdio.h>
+
+void echange(int *x, int *y) {
+    int tmp = *x;
+    *x = *y;
+    *y = tmp;
+}
+
+int main() {
+    int a = 1;
+    int b = 2;
+    echange(&a, &b);
+    printf("a=%d b=%d\\n", a, b);
+    return 0;
+}
+`,
+  },
+  {
+    id: "erreur-null",
+    title: "Erreur : pointeur NULL",
+    expectedError: "NULL_DEREFERENCE",
+    code: `int main() {
+    int *p = NULL;
+    *p = 5;
+    return 0;
+}
+`,
+  },
+  {
     id: "bonjour",
     title: "Bonjour, monde",
     code: `#include <stdio.h>

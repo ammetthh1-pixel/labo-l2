@@ -32,6 +32,7 @@ export function formatValue(value: Value): string {
 
 const ERROR_TITLES: Record<ErrorCode, string> = {
   NULL_DEREFERENCE: "Déréférencement d'un pointeur NULL",
+  DANGLING_POINTER: "Pointeur pendant (variable disparue)",
   USE_AFTER_FREE: "Utilisation d'un bloc déjà libéré",
   DOUBLE_FREE: "Double libération (double free)",
   INVALID_FREE: "Libération d'une adresse invalide",
