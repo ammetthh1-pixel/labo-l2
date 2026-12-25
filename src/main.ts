@@ -3,7 +3,11 @@ import heroImg from './assets/hero.png'
 import typescriptLogo from './assets/typescript.svg'
 import viteLogo from './assets/vite.svg'
 import { setupCounter } from './counter.ts'
-
+import { EngineClient } from "./engine/client";
+const engine = new EngineClient();
+void engine
+  .run('int main() { printf("salut\\n"); return 0; }')
+  .then((r) => console.log(r));
 document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
 <section id="center">
   <div class="hero">

@@ -53,7 +53,10 @@ export type ErrorCode =
   | "INVALID_FREE"
   | "OUT_OF_BOUNDS"
   | "LEAK"
-  | "STEP_LIMIT";
+  | "STEP_LIMIT"
+  | "DIVISION_BY_ZERO"
+  | "UNINITIALIZED_READ"
+  | "STACK_OVERFLOW";
 
 /** Événement atomique : « pourquoi » la mémoire a changé. */
 export type TraceEvent =
