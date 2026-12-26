@@ -79,3 +79,17 @@ button.primary { background: var(--ac); color: var(--ac-fg); border-color: var(-
 .banner { padding: 8px 12px; border-radius: 8px; border: 1px solid var(--bd); background: var(--panel); }
 .banner-error { border-color: #d33; }
 .banner ul { margin: 4px 0 0; padding-left: 18px; }
+
+/* Schéma mémoire */
+.memory { overflow: auto; max-height: 480px; }
+.memory svg text { fill: var(--fg); font: 12px ui-monospace, Menlo, Consolas, monospace; }
+.box rect { fill: var(--panel); stroke: var(--bd); stroke-width: 1.5; }
+.box-heap rect { stroke: var(--ac); }
+.box-freed rect { fill: var(--error); stroke: #d33; stroke-dasharray: 5 4; }
+.box-lost rect { fill: var(--error); stroke: #d33; animation: blink 1s ease-in-out infinite alternate; }
+.edge { fill: none; stroke: var(--ac); stroke-width: 1.8; }
+.edge-bad { stroke: #d33; stroke-dasharray: 5 4; }
+.head-ok { fill: var(--ac); }
+.head-bad { fill: #d33; }
+@keyframes blink { from { opacity: 1; } to { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .box-lost rect { animation: none; } }

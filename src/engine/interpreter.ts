@@ -10,11 +10,14 @@ import type {
 import type { Diagnostic, RunOptions } from "./types";
 
 type SyntaxNode = Parser.SyntaxNode;
-type CType = "int" | "char" | "int*" | "char*" | "int**" | "char**";
-type FnType = "int" | "char" | "void";
+/** "int", "char", "struct Node", suivis de 0 à 2 « * ». */
+type CType = string;
+type FnType = string;
+type Field = { name: string; type: CType };
+type Block = { address: number; size: number; typeName: string; cells: Variable[]; freed: boolean };
 
 /** Variable locale. `value === null` signifie « déclarée mais jamais initialisée ». */
-type Variable = { type: CType; value: number | null; address: number; name: string; frameId: number };
+type Variable = { type: CType; value: number | null; address: number; name: string; frameId: number; block?: number; offset?: number };
 
 /** Comment une instruction se termine : permet break / continue / return sans exceptions. */
 type Flow = "normal" | "break" | "continue" | "return";
@@ -68,7 +71,8 @@ class RuntimeFault extends Error {
 const unsupported = (what: string, node: SyntaxNode): CompileIssue =>
   new CompileIssue(`${what} n'est pas encore supporté par le laboratoire.`, node);
 
-const isCType = (text: string | undefined): text is CType => text === "int" || text === "char";
+const isCType = (text: string | undefined): text is CType =>
+  text === "int" || text === "char" || /^struct \w+$/.test(text ?? "");
 
 export class Interpreter {
   private readonly maxSnapshots: number;
@@ -82,6 +86,9 @@ export class Interpreter {
   /** Variables vivantes, indexées par leur adresse simulée. */
   private memory = new Map<number, Variable>();
   private nextAddress = 0x7000;
+  private structs = new Map<string, Field[]>();
+  private heap = new Map<number, Block>();
+  private nextHeap = 0x1000;
   /** Valeur renvoyée par le dernier appel terminé (null : void, ou aucun return). */
   private lastReturn: number | null = null;
 
@@ -111,6 +118,7 @@ export class Interpreter {
 
     try {
       this.invoke(main, [], main.headerLine);
+      this.reportLeaks();
     } catch (e) {
       if (!(e instanceof RuntimeFault)) throw e;
       this.pending.push({ type: "ERROR", code: e.code, message: e.message });
@@ -129,11 +137,14 @@ export class Interpreter {
     for (const node of root.namedChildren) {
       if (node.type === "comment" || node.type === "preproc_include") continue;
 
-      if (node.type === "function_definition") {
+      if (node.type === "struct_specifier") {
+        this.registerStruct(node);
+      } else if (node.type === "function_definition") {
         this.register(table, node, true);
       } else if (
         node.type === "declaration" &&
-        node.childForFieldName("declarator")?.type === "function_declarator"
+        /function_declarator/.test(node.childForFieldName("declarator")?.type ?? "") &&
+        /\)\s*;$/.test(node.text)
       ) {
         this.register(table, node, false);
       } else if (node.type === "declaration") {
@@ -146,16 +157,19 @@ export class Interpreter {
   }
 
   private register(table: Map<string, FunctionInfo>, node: SyntaxNode, isDefinition: boolean): void {
-    const declarator = node.childForFieldName("declarator");
-    if (declarator?.type !== "function_declarator") {
-      throw unsupported("Cette fonction (type de retour pointeur)", node);
+    let declarator = node.childForFieldName("declarator");
+    let stars = "";
+    while (declarator?.type === "pointer_declarator") {
+      stars += "*";
+      declarator = declarator.childForFieldName("declarator");
     }
+    if (declarator?.type !== "function_declarator") throw unsupported("Cette déclaration de fonction", node);
     const nameNode = declarator.childForFieldName("declarator");
     if (nameNode?.type !== "identifier") throw unsupported("Cette déclaration de fonction", node);
     const name = nameNode.text;
 
     const typeText = node.childForFieldName("type")?.text;
-    if (typeText !== "int" && typeText !== "char" && typeText !== "void") {
+    if (!(typeText === "void" && stars === "") && !(isCType(typeText) && (stars !== "" || !typeText.startsWith("struct")))) {
       throw unsupported(`Le type de retour « ${typeText ?? "?"} »`, node);
     }
     const parameters = declarator.childForFieldName("parameters");
@@ -169,7 +183,7 @@ export class Interpreter {
     if (existing === undefined) {
       table.set(name, {
         name,
-        returnType: typeText,
+        returnType: typeText + stars,
         params,
         body,
         headerLine: node.startPosition.row + 1,
@@ -183,7 +197,7 @@ export class Interpreter {
     if (isDefinition) {
       existing.body = body;
       existing.params = params;
-      existing.returnType = typeText;
+      existing.returnType = typeText + stars;
       existing.headerLine = node.startPosition.row + 1;
     }
     existing.declaredAt = Math.min(existing.declaredAt, node.startIndex);
@@ -207,6 +221,7 @@ export class Interpreter {
         type = this.pointerTo(type, declarator);
         declarator = declarator.childForFieldName("declarator");
       }
+      if (type.startsWith("struct") && !type.endsWith("*")) throw unsupported("Une struct passée par valeur", item);
       if (declarator === null) {
         if (requireNames) throw new CompileIssue("Un paramètre doit avoir un nom.", item);
         params.push({ name: "", type });
@@ -315,7 +330,13 @@ export class Interpreter {
       line,
       events,
       stack: this.frames.map((f) => this.buildFrame(f)),
-      heap: [],
+      heap: [...this.heap.values()].map((b) => ({
+        address: b.address,
+        size: b.size,
+        typeName: b.typeName,
+        cells: b.cells.map((c) => ({ name: c.name, value: this.toValue(c) })),
+        freed: b.freed,
+      })),
       stdout: [...this.stdout],
     });
   }
@@ -456,8 +477,7 @@ export class Interpreter {
           if (expr === null) {
             throw new CompileIssue(`return sans valeur dans la fonction « ${fn.name} » (type ${fn.returnType}).`, node);
           }
-          this.checkType(fn.returnType, expr);
-          value = this.truncate(fn.returnType, this.evalExpr(expr));
+          value = this.truncate(fn.returnType, this.evalTo(fn.returnType, expr));
         }
         this.finishFrame(line, value);
         return "return";
@@ -541,11 +561,13 @@ export class Interpreter {
       if (scope.has(name)) {
         throw new CompileIssue(`La variable « ${name} » est déjà déclarée dans ce bloc.`, target);
       }
+      if (type.startsWith("struct") && !type.endsWith("*")) {
+        throw unsupported("Une variable struct sur la pile (utilise un pointeur et malloc)", declarator);
+      }
       const variable = this.allocate(frame, scope, name, type);
 
       if (initializer !== null) {
-        this.checkType(variable.type, initializer);
-        variable.value = this.truncate(variable.type, this.evalExpr(initializer));
+        variable.value = this.truncate(variable.type, this.evalTo(variable.type, initializer));
       }
       this.pending.push({
         type: "WRITE",
@@ -582,7 +604,7 @@ export class Interpreter {
 
   private pointerTo(type: CType, node: SyntaxNode): CType {
     const result = `${type}*`;
-    if (result !== "int*" && result !== "char*" && result !== "int**" && result !== "char**") {
+    if (result.endsWith("***")) {
       throw unsupported("Plus de deux niveaux de pointeurs", node);
     }
     return result;
@@ -594,6 +616,7 @@ export class Interpreter {
     if (node.type === "parenthesized_expression" && node.namedChild(0) !== null) {
       return this.locate(node.namedChild(0) as SyntaxNode);
     }
+    if (node.type === "field_expression") return this.field(node);
     const arg = node.childForFieldName("argument");
     if (node.type !== "pointer_expression" || node.childForFieldName("operator")?.text !== "*" || arg === null) {
       throw unsupported("L'écriture ailleurs que dans une variable ou via *p (tableaux, struct)", node);
@@ -604,6 +627,11 @@ export class Interpreter {
     const address = this.evalExpr(arg);
     if (address === 0) {
       throw new RuntimeFault("NULL_DEREFERENCE", `« ${arg.text} » vaut NULL : il ne désigne aucune case.`, node, this.line);
+    }
+    const heapBlock = this.liveBlock(address, arg);
+    if (heapBlock !== undefined) {
+      if (heapBlock.cells[0].name !== "*") throw unsupported("*p sur une struct entière (utilise ->)", node);
+      return heapBlock.cells[0];
     }
     const target = this.memory.get(address);
     if (target === undefined) {
@@ -628,7 +656,10 @@ export class Interpreter {
     variable.value = this.truncate(variable.type, raw);
     this.pending.push({
       type: "WRITE",
-      target: { location: "stack", frameId: variable.frameId, name: variable.name },
+      target:
+        variable.block === undefined
+          ? { location: "stack", frameId: variable.frameId, name: variable.name }
+          : { location: "heap", address: variable.block, offset: variable.offset ?? 0 },
       value: this.toValue(variable),
     });
     return variable.value;
@@ -642,6 +673,12 @@ export class Interpreter {
         return "null";
       case "number_literal":
         return Number(node.text) === 0 ? "null" : "int";
+      case "field_expression":
+        return this.fieldInfo(node).field.type;
+      case "call_expression":
+        return this.functions.get(field("function").text)?.returnType ?? "int";
+      case "cast_expression":
+        return this.sizedType(field("type"));
       case "identifier":
         return node.text === "NULL" ? "null" : this.lookup(node.text, node).type;
       case "parenthesized_expression":
@@ -684,6 +721,153 @@ export class Interpreter {
   }
 
   // ===================================================================
+  // Structures et tas
+  // ===================================================================
+  private registerStruct(node: SyntaxNode): void {
+    const name = node.childForFieldName("name")?.text;
+    const body = node.childForFieldName("body");
+    if (!name || !body) throw unsupported("Cette struct", node);
+    const fields: Field[] = [];
+    this.structs.set(`struct ${name}`, fields);
+    for (const item of body.namedChildren.filter((c) => c.type !== "comment")) {
+      const base = item.childForFieldName("type")?.text;
+      if (item.type !== "field_declaration" || !isCType(base)) throw unsupported("Ce champ", item);
+      for (let d of item.childrenForFieldName("declarator")) {
+        let type: CType = base;
+        while (d.type === "pointer_declarator") {
+          type = this.pointerTo(type, d);
+          d = d.childForFieldName("declarator") as SyntaxNode;
+        }
+        if (d.type !== "field_identifier" || (type.startsWith("struct") && !type.endsWith("*"))) {
+          throw unsupported("Ce champ (tableau ou struct imbriquée)", item);
+        }
+        fields.push({ name: d.text, type });
+      }
+    }
+  }
+
+  /** Type écrit dans sizeof(...) ou dans un cast. */
+  private sizedType(node: SyntaxNode): CType {
+    return node.text.replace(/\s*\*\s*/g, "*").replace(/\s+/g, " ").trim();
+  }
+
+  private sizeOf(type: CType, node: SyntaxNode): number {
+    if (type.endsWith("*")) return 8;
+    if (type === "int") return 4;
+    if (type === "char") return 1;
+    const fields = this.structs.get(type);
+    if (fields === undefined) throw new CompileIssue(`Le type « ${type} » n'est pas défini.`, node);
+    // Alignement : chaque champ commence à un multiple de sa taille.
+    let size = 0;
+    let align = 1;
+    for (const f of fields) {
+      const s = this.sizeOf(f.type, node);
+      size = Math.ceil(size / s) * s + s;
+      align = Math.max(align, s);
+    }
+    return Math.ceil(size / align) * align;
+  }
+
+  /** Évalue une valeur destinée à une case de type connu (nécessaire pour typer le bloc de malloc). */
+  private evalTo(expected: CType, node: SyntaxNode): number {
+    let inner = node;
+    while (inner.type === "cast_expression" || inner.type === "parenthesized_expression") {
+      inner = (inner.childForFieldName("value") ?? inner.namedChild(0)) as SyntaxNode;
+    }
+    if (inner.type === "call_expression" && inner.childForFieldName("function")?.text === "malloc") {
+      return this.malloc(expected, inner);
+    }
+    this.checkType(expected, node);
+    return this.evalExpr(node);
+  }
+
+  private malloc(expected: CType, node: SyntaxNode): number {
+    const sizeNode = node.childForFieldName("arguments")?.namedChild(0);
+    if (!expected.endsWith("*") || !sizeNode) throw new CompileIssue("malloc s'utilise avec un pointeur et une taille.", node);
+    const element = expected.slice(0, -1);
+    const size = this.sizeOf(element, node);
+    if (this.evalExpr(sizeNode) !== size) {
+      throw unsupported(`Une taille différente de sizeof(${element}) (${size} octets)`, node);
+    }
+    const address = this.nextHeap;
+    this.nextHeap += Math.ceil(size / 16) * 16;
+    const fields = this.structs.get(element) ?? [{ name: "*", type: element }];
+    const cells = fields.map((f, offset): Variable => ({
+      ...f, value: null, address: 0, frameId: 0, block: address, offset,
+    }));
+    const typeName = element.replace("struct ", "");
+    this.heap.set(address, { address, size, typeName, cells, freed: false });
+    this.pending.push({ type: "ALLOC", address, size, typeName });
+    return address;
+  }
+
+  private free(node: SyntaxNode, args: SyntaxNode): null {
+    const arg = args.namedChild(0);
+    if (arg === null || !this.typeOf(arg).endsWith("*") && this.typeOf(arg) !== "null") {
+      throw new CompileIssue("free attend un pointeur.", node);
+    }
+    const address = this.evalExpr(arg);
+    if (address === 0) return null; // free(NULL) est permis en C
+    const block = this.heap.get(address);
+    if (block === undefined) {
+      throw new RuntimeFault("INVALID_FREE", `« ${arg.text} » ne désigne pas un bloc donné par malloc.`, node, this.line);
+    }
+    if (block.freed) {
+      throw new RuntimeFault("DOUBLE_FREE", `Le bloc désigné par « ${arg.text} » est déjà libéré.`, node, this.line);
+    }
+    block.freed = true;
+    this.pending.push({ type: "FREE", address });
+    return null;
+  }
+
+  private liveBlock(address: number, node: SyntaxNode): Block | undefined {
+    const block = this.heap.get(address);
+    if (block?.freed) {
+      throw new RuntimeFault("USE_AFTER_FREE", `« ${node.text} » désigne un bloc déjà libéré.`, node, this.line);
+    }
+    return block;
+  }
+
+  /** Pour p->champ ou (*p).champ : le pointeur utilisé et le champ visé. */
+  private fieldInfo(node: SyntaxNode) {
+    let pointer = node.childForFieldName("argument") as SyntaxNode;
+    if (node.childForFieldName("operator")?.text === ".") {
+      while (pointer.type === "parenthesized_expression") pointer = pointer.namedChild(0) as SyntaxNode;
+      if (pointer.type !== "pointer_expression") throw unsupported("L'accès « . » hors de (*p).champ", node);
+      pointer = pointer.childForFieldName("argument") as SyntaxNode;
+    }
+    const type = this.typeOf(pointer);
+    const fields = type.endsWith("*") ? this.structs.get(type.slice(0, -1)) : undefined;
+    const name = node.childForFieldName("field")?.text;
+    const offset = fields?.findIndex((f) => f.name === name) ?? -1;
+    if (fields === undefined || offset < 0) throw new CompileIssue(`Pas de champ « ${name} » accessible ici.`, node);
+    return { pointer, offset, field: fields[offset] };
+  }
+
+  private field(node: SyntaxNode): Variable {
+    const { pointer, offset } = this.fieldInfo(node);
+    const address = this.evalExpr(pointer);
+    if (address === 0) {
+      throw new RuntimeFault("NULL_DEREFERENCE", `« ${pointer.text} » vaut NULL.`, node, this.line);
+    }
+    const block = this.liveBlock(address, pointer);
+    if (block === undefined) throw new RuntimeFault("DANGLING_POINTER", `« ${pointer.text} » ne désigne aucun bloc.`, node, this.line);
+    return block.cells[offset];
+  }
+
+  private reportLeaks(): void {
+    const lost = [...this.heap.values()].filter((b) => !b.freed);
+    if (lost.length === 0) return;
+    const bytes = lost.reduce((sum, b) => sum + b.size, 0);
+    this.snapshots[this.snapshots.length - 1].events.push({
+      type: "ERROR",
+      code: "LEAK",
+      message: `${lost.length} bloc(s) (${bytes} octets) jamais libéré(s).`,
+      addresses: lost.map((b) => b.address),
+    });
+  }
+
+  // ===================================================================
   // Expressions
   // ===================================================================
   private evalExpr(node: SyntaxNode): number {
@@ -703,6 +887,15 @@ export class Interpreter {
       case "identifier":
         if (node.text === "NULL") return 0;
         return this.read(this.lookup(node.text, node), node);
+
+      case "field_expression":
+        return this.read(this.field(node), node);
+
+      case "sizeof_expression": {
+        const type = node.childForFieldName("type");
+        const value = node.childForFieldName("value");
+        return this.sizeOf(type ? this.sizedType(type) : (this.typeOf(value as SyntaxNode) as CType), node);
+      }
 
       case "pointer_expression": {
         const arg = node.childForFieldName("argument") as SyntaxNode;
@@ -879,9 +1072,8 @@ export class Interpreter {
     const op = node.childForFieldName("operator")?.text;
     if (left === null || right === null || op === undefined) throw unsupported("Cette affectation", node);
     if (op === "=") {
-      this.checkType(this.typeOf(left) as CType, right);
       // La valeur (à droite) est calculée avant de choisir la case.
-      const value = this.evalExpr(right);
+      const value = this.evalTo(this.typeOf(left), right);
       return this.write(this.locate(left), value);
     }
     // Affectations composées : +=, -=, *=, /=, %=, &=, |=, ^=, <<=, >>=
@@ -902,6 +1094,8 @@ export class Interpreter {
     const args = node.childForFieldName("arguments");
     if (fn === null || args === null || fn.type !== "identifier") throw unsupported("Cet appel", node);
     if (fn.text === "printf") return this.printf(node, args);
+    if (fn.text === "free") return this.free(node, args);
+    if (fn.text === "malloc") throw unsupported("malloc sans pointeur pour recevoir le bloc", node);
 
     const callee = this.functions.get(fn.text);
     if (callee === undefined) {
@@ -925,8 +1119,7 @@ export class Interpreter {
     }
     // Les arguments sont évalués dans l'appelant, de gauche à droite, et passés PAR VALEUR.
     const values = argNodes.map((arg, i) => {
-      this.checkType(callee.params[i].type, arg);
-      return this.evalExpr(arg);
+      return this.evalTo(callee.params[i].type, arg);
     });
     return this.invoke(callee, values, node.startPosition.row + 1);
   }

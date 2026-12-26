@@ -10,6 +10,47 @@ export type Example = {
 
 export const EXAMPLES: Example[] = [
   {
+    id: "liste",
+    title: "Liste chaînée : créer et libérer",
+    code: `#include <stdio.h>
+#include <stdlib.h>
+
+struct Node { int val; struct Node *next; };
+
+struct Node *ajouter(struct Node *tete, int v) {
+    struct Node *n = malloc(sizeof(struct Node));
+    n->val = v;
+    n->next = tete;
+    return n;
+}
+
+int main() {
+    struct Node *l = NULL;
+    for (int i = 1; i <= 3; i++) l = ajouter(l, i);
+    while (l != NULL) {
+        struct Node *suivant = l->next;
+        printf("%d ", l->val);
+        free(l);
+        l = suivant;
+    }
+    return 0;
+}
+`,
+  },
+  {
+    id: "erreur-fuite",
+    title: "Erreur : fuite mémoire",
+    expectedError: "LEAK",
+    code: `#include <stdlib.h>
+
+int main() {
+    int *p = malloc(sizeof(int));
+    *p = 5;
+    return 0;
+}
+`,
+  },
+  {
     id: "echange",
     title: "Pointeurs : échanger deux variables",
     code: `#include <stdio.h>
@@ -151,5 +192,5 @@ int main() {
     return boucle(0);
 }
 `,
-  },
+  }
 ];

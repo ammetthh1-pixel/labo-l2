@@ -42,6 +42,7 @@ export function CallStackPanel({ snapshot, previous }: StepProps) {
   for (const f of snapshot.stack) {
     for (const [name, address] of Object.entries(f.addresses ?? {})) names.set(address, `${name} de ${f.name}()`);
   }
+  for (const b of snapshot.heap) names.set(b.address, `bloc ${b.typeName}${b.freed ? " libéré" : ""}`);
   return (
     <section className="panel" aria-label="Pile d'appels">
       <h2>Pile d'appels</h2>
@@ -93,6 +94,24 @@ export function ConsolePanel({ snapshot }: { snapshot: Snapshot }) {
     <section className="panel" aria-label="Console">
       <h2>Console</h2>
       <pre className="console">{text === "" ? <span className="muted">(rien d'affiché pour l'instant)</span> : text}</pre>
+    </section>
+  );
+}
+
+/** Le tas, sous forme de liste (les flèches viendront à l'étape 4c). */
+export function HeapPanel({ snapshot }: { snapshot: Snapshot }) {
+  if (snapshot.heap.length === 0) return null;
+  return (
+    <section className="panel" aria-label="Tas">
+      <h2>Tas</h2>
+      <ul className="events">
+        {snapshot.heap.map((b) => (
+          <li key={b.address} className={b.freed ? "muted" : undefined}>
+            <code>0x{b.address.toString(16)}</code> {b.typeName}
+            {b.freed ? " (libéré)" : ""} : {b.cells.map((c) => `${c.name} = ${formatValue(c.value)}`).join(", ")}
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useReducer, useState } from "react";
 import { CodeEditor } from "./ui/CodeEditor";
+import { MemoryPanel } from "./ui/MemoryPanel";
 import { Controls } from "./ui/Controls";
 import { CallStackPanel, ConsolePanel, EventsPanel } from "./ui/Panels";
 import { EXAMPLES } from "./ui/examples";
@@ -130,6 +131,7 @@ export function App() {
             <>
               <EventsPanel snapshot={snapshot} total={snapshots.length} />
               <CallStackPanel snapshot={snapshot} previous={previous} />
+              <MemoryPanel snapshot={snapshot} />
               <ConsolePanel snapshot={snapshot} />
             </>
           )}
