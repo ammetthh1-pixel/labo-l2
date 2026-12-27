@@ -19,6 +19,8 @@ export type Value =
 export type Cell = {
   name: string;
   value: Value;
+  /** Adresse simulée de la case (cible possible d'un pointeur, ex. : &p->val). */
+  address?: Address;
 };
 
 /** Cadre d'activation d'un appel de fonction (pile d'appels). */

@@ -1,4 +1,5 @@
 import type { Snapshot } from "../trace/trace";
+import { groupArrays, isArray } from "./arrays";
 import { changedVariables, describeEvent, errorTitle, formatValue } from "./describe";
 
 type StepProps = { snapshot: Snapshot; previous: Snapshot | undefined };
@@ -42,6 +43,9 @@ export function CallStackPanel({ snapshot, previous }: StepProps) {
   for (const f of snapshot.stack) {
     for (const [name, address] of Object.entries(f.addresses ?? {})) names.set(address, `${name} de ${f.name}()`);
   }
+  for (const b of snapshot.heap) {
+    for (const c of b.cells) if (c.address !== undefined) names.set(c.address, `case ${c.name} d'un bloc ${b.typeName}`);
+  }
   for (const b of snapshot.heap) names.set(b.address, `bloc ${b.typeName}${b.freed ? " libéré" : ""}`);
   return (
     <section className="panel" aria-label="Pile d'appels">
@@ -63,20 +67,29 @@ export function CallStackPanel({ snapshot, previous }: StepProps) {
               ) : (
                 <table>
                   <tbody>
-                    {Object.entries(frame.variables).map(([name, value]) => (
-                      <tr key={name} className={changed.has(`${frame.id}:${name}`) ? "changed" : undefined}>
-                        <th scope="row">{name}</th>
-                        <td>
-                          {formatValue(value)}
-                          {value.kind === "pointer" && value.address !== null ? (
-                            <span className="muted"> ({names.get(value.address) ?? "variable disparue"})</span>
-                          ) : null}
-                        </td>
-                        <td className="muted">
-                          {frame.addresses ? `0x${frame.addresses[name].toString(16)}` : null}
-                        </td>
-                      </tr>
-                    ))}
+                    {groupArrays(Object.entries(frame.variables).map(([name, value]) => ({ name, value }))).map((entry) => {
+                      const cells = isArray(entry) ? entry.cells : [entry];
+                      const isChanged = cells.some((c) => changed.has(`${frame.id}:${c.name}`));
+                      const address = frame.addresses?.[cells[0].name];
+                      return (
+                        <tr key={entry.name} className={isChanged ? "changed" : undefined}>
+                          <th scope="row">{isArray(entry) ? `${entry.name}[${cells.length}]` : entry.name}</th>
+                          <td>
+                            {isArray(entry) ? (
+                              `{ ${cells.slice(0, 12).map((c) => formatValue(c.value)).join(", ")}${cells.length > 12 ? ", …" : ""} }`
+                            ) : (
+                              <>
+                                {formatValue(entry.value)}
+                                {entry.value.kind === "pointer" && entry.value.address !== null ? (
+                                  <span className="muted"> ({names.get(entry.value.address) ?? "variable disparue"})</span>
+                                ) : null}
+                              </>
+                            )}
+                          </td>
+                          <td className="muted">{address === undefined ? null : `0x${address.toString(16)}`}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}

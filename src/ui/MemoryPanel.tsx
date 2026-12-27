@@ -1,5 +1,5 @@
 import type { Snapshot } from "../trace/trace";
-import { layoutMemory, ROW, WIDTH } from "./memoryLayout";
+import { CELL, layoutMemory, ROW } from "./memoryLayout";
 
 /** Dessin de la pile (à gauche), du tas (à droite) et des pointeurs. */
 export function MemoryPanel({ snapshot }: { snapshot: Snapshot }) {
@@ -17,13 +17,23 @@ export function MemoryPanel({ snapshot }: { snapshot: Snapshot }) {
         </defs>
         {boxes.map((box) => (
           <g key={box.key} className={`box box-${box.state}`}>
-            <rect x={box.x} y={box.y} width={WIDTH} height={ROW * (box.rows.length + 1)} rx="6" />
+            <rect x={box.x} y={box.y} width={box.width} height={box.height} rx="6" />
             <text x={box.x + 8} y={box.y + 15} fontWeight="bold">{box.title}</text>
-            {box.rows.map((r, i) => (
-              <text key={r.name} x={box.x + 8} y={box.y + ROW * (i + 1) + 15}>
+            {box.rows.map((r) => (
+              <text key={r.name} x={box.x + 8} y={r.y + 15}>
                 {r.name}
-                <tspan x={box.x + WIDTH - 8} textAnchor="end">{r.text}</tspan>
+                <tspan x={box.x + box.width - 8} textAnchor="end">{r.text}</tspan>
               </text>
+            ))}
+            {box.slots.map((s) => (
+              <g key={`${s.x}:${s.y}`} className={`slot slot-${s.state}`}>
+                <text x={s.x + CELL / 2} y={s.y + 10} textAnchor="middle" className="slot-index">{s.index}</text>
+                <rect x={s.x} y={s.y + 13} width={CELL} height={ROW} />
+                <text x={s.x + CELL / 2} y={s.y + 28} textAnchor="middle">{s.text}</text>
+                {s.marks.map((m, i) => (
+                  <text key={m} x={s.x + CELL / 2} y={s.y + 45 + i * 11} textAnchor="middle" className="slot-mark">{m}</text>
+                ))}
+              </g>
             ))}
           </g>
         ))}

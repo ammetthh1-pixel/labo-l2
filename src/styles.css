@@ -93,3 +93,11 @@ button.primary { background: var(--ac); color: var(--ac-fg); border-color: var(-
 .head-bad { fill: #d33; }
 @keyframes blink { from { opacity: 1; } to { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) { .box-lost rect { animation: none; } }
+
+/* Cases des tableaux */
+.memory .slot rect { fill: var(--panel); stroke: var(--fg); stroke-width: 1; stroke-dasharray: none; animation: none; }
+.memory .slot-free rect { fill: var(--paused); stroke: var(--mut); stroke-dasharray: 3 3; }
+.memory .slot-free text:not(.slot-mark) { opacity: 0.55; }
+.memory .slot-overflow rect { fill: var(--error); stroke: #d33; stroke-width: 2; stroke-dasharray: 4 3; }
+.memory svg .slot-index { fill: var(--mut); font-size: 10px; }
+.memory svg .slot-mark { fill: var(--ac); font-weight: 700; font-size: 10px; }

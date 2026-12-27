@@ -38,6 +38,73 @@ int main() {
 `,
   },
   {
+    id: "struct-typedef",
+    title: "Structures : typedef, s.champ et &",
+    code: `#include <stdio.h>
+
+typedef struct {
+    int x;
+    int y;
+} Point;
+
+void avancer(Point *p, int *ordonnee) {
+    p->x += 1;
+    *ordonnee += 10;
+}
+
+int main() {
+    Point a = {1, 2};
+    avancer(&a, &a.y);
+    printf("(%d, %d)\\n", a.x, a.y);
+    return 0;
+}
+`,
+  },
+  {
+    id: "tableau",
+    title: "Tableaux : pile, tas et passage à une fonction",
+    code: `#include <stdio.h>
+#include <stdlib.h>
+#define N 4
+
+void remplir(int t[], int n) {
+    for (int i = 0; i < n; i++) t[i] = i * i;
+}
+
+int main() {
+    int a[N];
+    int *b = malloc(N * sizeof(int));
+    remplir(a, N);
+    remplir(b, N);
+    printf("%d %d\\n", a[N - 1], b[2]);
+    free(b);
+    return 0;
+}
+`,
+  },
+  {
+    id: "erreur-limites",
+    title: "Erreur : indice hors du tableau",
+    expectedError: "OUT_OF_BOUNDS",
+    code: `int main() {
+    int t[3] = {1, 2, 3};
+    int s = 0;
+    for (int i = 0; i <= 3; i++) s += t[i];
+    return s;
+}
+`,
+  },
+  {
+    id: "pile-tableau",
+    title: "Pile sur tableau",
+    code: "#include <stdio.h>\n#define MAX 5\n\ntypedef struct {\n    int data[MAX];\n    int sommet;\n} Pile;\n\nvoid initPile(Pile *p) {\n    p->sommet = -1;\n}\n\nint estVide(Pile *p) {\n    return p->sommet == -1;\n}\n\nint estPleine(Pile *p) {\n    return p->sommet == MAX - 1;\n}\n\nvoid empiler(Pile *p, int val) {\n    if (estPleine(p)) {\n        printf(\"Pile pleine !\\n\");\n        return;\n    }\n    p->sommet++;\n    p->data[p->sommet] = val;\n}\n\nint depiler(Pile *p) {\n    if (estVide(p)) {\n        printf(\"Pile vide !\\n\");\n        return -1;\n    }\n    int val = p->data[p->sommet];\n    p->sommet--;\n    return val;\n}\n\nint main() {\n    Pile maPile;\n    Pile *p = &maPile;\n\n    initPile(p);\n    empiler(p, 10);\n    empiler(p, 20);\n    empiler(p, 30);\n\n    printf(\"Depile : %d\\n\", depiler(p));\n    printf(\"Depile : %d\\n\", depiler(p));\n    printf(\"Depile : %d\\n\", depiler(p));\n\n    return 0;\n}\n",
+  },
+  {
+    id: "file-circulaire",
+    title: "File circulaire sur tableau",
+    code: "#include <stdio.h>\n#define MAX 5\n\ntypedef struct {\n    int data[MAX];\n    int debut;\n    int fin;\n    int nb;\n} File;\n\nvoid initFile(File *p) {\n    p->debut = 0;\n    p->fin = 0;\n    p->nb = 0;\n}\n\nint estVide(File *p) {\n    return p->nb == 0;\n}\n\nint estPleine(File *p) {\n    return p->nb == MAX;\n}\n\nvoid enfiler(File *p, int val) {\n    if (estPleine(p)) {\n        printf(\"File pleine !\\n\");\n        return;\n    }\n    p->data[p->fin] = val;\n    p->fin = (p->fin + 1) % MAX;\n    p->nb++;\n}\n\nint defiler(File *p) {\n    if (estVide(p)) {\n        printf(\"File vide !\\n\");\n        return -1;\n    }\n    int val = p->data[p->debut];\n    p->debut = (p->debut + 1) % MAX;\n    p->nb--;\n    return val;\n}\n\nint main() {\n    File maFile;\n    File *p = &maFile;\n\n    initFile(p);\n    enfiler(p, 10);\n    enfiler(p, 20);\n    enfiler(p, 30);\n\n    printf(\"Defile : %d\\n\", defiler(p));\n    printf(\"Defile : %d\\n\", defiler(p));\n\n    enfiler(p, 40);\n    enfiler(p, 50);\n    enfiler(p, 60);\n    enfiler(p, 70);\n\n    while (!estVide(p)) {\n        printf(\"Defile : %d\\n\", defiler(p));\n    }\n\n    return 0;\n}\n",
+  },
+  {
     id: "erreur-fuite",
     title: "Erreur : fuite mémoire",
     expectedError: "LEAK",
@@ -190,6 +257,20 @@ int main() {
 
 int main() {
     return boucle(0);
+}
+`,
+  },
+  {
+    id: "Double-free",
+    title: "Erreur : double libération",
+    expectedError: "DOUBLE_FREE",
+    code: `#include <stdlib.h>
+
+int main() {
+    int *p = malloc(sizeof(int));
+    free(p);
+    free(p);
+    return 0;
 }
 `,
   }
