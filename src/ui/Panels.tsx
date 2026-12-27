@@ -38,9 +38,10 @@ export function EventsPanel({
 /** La pile d'appels : la fonction en cours est tout en haut. */
 export function CallStackPanel({ snapshot, previous }: StepProps) {
   const changed = changedVariables(previous, snapshot);
-  const frames = [...snapshot.stack].reverse();
+  // Les globales sont affichées sous la pile (cadre n°0).
+  const frames = [...[...snapshot.stack].reverse(), ...(snapshot.globals ? [snapshot.globals] : [])];
   const names = new Map<number, string>();
-  for (const f of snapshot.stack) {
+  for (const f of frames) {
     for (const [name, address] of Object.entries(f.addresses ?? {})) names.set(address, `${name} de ${f.name}()`);
   }
   for (const b of snapshot.heap) {
@@ -55,11 +56,11 @@ export function CallStackPanel({ snapshot, previous }: StepProps) {
       ) : (
         <div className="frames">
           {frames.map((frame, index) => (
-            <div key={frame.id} className={index === 0 ? "frame frame-top" : "frame"}>
+            <div key={frame.id} className={index === 0 && frame.id !== 0 ? "frame frame-top" : "frame"}>
               <div className="frame-head">
-                <strong>{frame.name}()</strong>
+                <strong>{frame.id === 0 ? "variables globales" : `${frame.name}()`}</strong>
                 <span className="muted">
-                  cadre n°{frame.id} · {index === 0 ? "en cours" : `en pause, ligne ${frame.line}`}
+                  {frame.id === 0 ? "hors de la pile" : `cadre n°${frame.id} · ${index === 0 ? "en cours" : `en pause, ligne ${frame.line}`}`}
                 </span>
               </div>
               {Object.keys(frame.variables).length === 0 ? (

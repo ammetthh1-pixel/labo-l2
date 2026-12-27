@@ -105,6 +105,31 @@ int main() {
     code: "#include <stdio.h>\n#define MAX 5\n\ntypedef struct {\n    int data[MAX];\n    int debut;\n    int fin;\n    int nb;\n} File;\n\nvoid initFile(File *p) {\n    p->debut = 0;\n    p->fin = 0;\n    p->nb = 0;\n}\n\nint estVide(File *p) {\n    return p->nb == 0;\n}\n\nint estPleine(File *p) {\n    return p->nb == MAX;\n}\n\nvoid enfiler(File *p, int val) {\n    if (estPleine(p)) {\n        printf(\"File pleine !\\n\");\n        return;\n    }\n    p->data[p->fin] = val;\n    p->fin = (p->fin + 1) % MAX;\n    p->nb++;\n}\n\nint defiler(File *p) {\n    if (estVide(p)) {\n        printf(\"File vide !\\n\");\n        return -1;\n    }\n    int val = p->data[p->debut];\n    p->debut = (p->debut + 1) % MAX;\n    p->nb--;\n    return val;\n}\n\nint main() {\n    File maFile;\n    File *p = &maFile;\n\n    initFile(p);\n    enfiler(p, 10);\n    enfiler(p, 20);\n    enfiler(p, 30);\n\n    printf(\"Defile : %d\\n\", defiler(p));\n    printf(\"Defile : %d\\n\", defiler(p));\n\n    enfiler(p, 40);\n    enfiler(p, 50);\n    enfiler(p, 60);\n    enfiler(p, 70);\n\n    while (!estVide(p)) {\n        printf(\"Defile : %d\\n\", defiler(p));\n    }\n\n    return 0;\n}\n",
   },
   {
+    id: "abr",
+    title: "Arbre binaire de recherche",
+    code: "#include <stdio.h>\n#include <stdlib.h>\n\ntypedef struct Noeud {\n    int val;\n    struct Noeud *gauche;\n    struct Noeud *droite;\n} Noeud;\n\nNoeud *inserer(Noeud *r, int v) {\n    if (r == NULL) {\n        Noeud *n = malloc(sizeof(Noeud));\n        n->val = v;\n        n->gauche = NULL;\n        n->droite = NULL;\n        return n;\n    }\n    if (v < r->val) r->gauche = inserer(r->gauche, v);\n    else r->droite = inserer(r->droite, v);\n    return r;\n}\n\nvoid infixe(Noeud *r) {\n    if (r == NULL) return;\n    infixe(r->gauche);\n    printf(\"%d \", r->val);\n    infixe(r->droite);\n}\n\nvoid liberer(Noeud *r) {\n    if (r == NULL) return;\n    liberer(r->gauche);\n    liberer(r->droite);\n    free(r);\n}\n\nint main() {\n    Noeud *racine = NULL;\n    int t[] = {50, 30, 70, 20, 40, 60};\n    for (int i = 0; i < 6; i++) racine = inserer(racine, t[i]);\n    infixe(racine);\n    liberer(racine);\n    return 0;\n}\n",
+  },
+  {
+    id: "graphe-matrice",
+    title: "Graphe : matrice d'adjacence",
+    code: "#include <stdio.h>\n#define N 5\n\nvoid ajouterArete(int G[N][N], int a, int b) {\n    G[a][b] = 1;\n    G[b][a] = 1;\n}\n\nint main() {\n    int G[N][N] = {0};\n    ajouterArete(G, 0, 1);\n    ajouterArete(G, 0, 2);\n    ajouterArete(G, 1, 3);\n    ajouterArete(G, 2, 4);\n    ajouterArete(G, 3, 4);\n\n    int degre = 0;\n    for (int j = 0; j < N; j++) degre += G[0][j];\n    printf(\"Degre du sommet 0 : %d\\n\", degre);\n    return 0;\n}\n",
+  },
+  {
+    id: "graphe-listes",
+    title: "Graphe : listes d'adjacence",
+    code: "#include <stdio.h>\n#include <stdlib.h>\n#define N 4\n\ntypedef struct Maillon {\n    int sommet;\n    struct Maillon *suivant;\n} Maillon;\n\nvoid ajouterArc(Maillon *adj[], int a, int b) {\n    Maillon *m = malloc(sizeof(Maillon));\n    m->sommet = b;\n    m->suivant = adj[a];\n    adj[a] = m;\n}\n\nint main() {\n    Maillon *adj[N] = {NULL};\n    ajouterArc(adj, 0, 1);\n    ajouterArc(adj, 0, 2);\n    ajouterArc(adj, 1, 3);\n    ajouterArc(adj, 2, 3);\n    ajouterArc(adj, 3, 0);\n\n    for (int i = 0; i < N; i++) {\n        while (adj[i] != NULL) {\n            Maillon *m = adj[i];\n            adj[i] = m->suivant;\n            free(m);\n        }\n    }\n    return 0;\n}\n",
+  },
+  {
+    id: "dfs",
+    title: "Parcours en profondeur (DFS)",
+    code: "#include <stdio.h>\n#define N 6\n\nint G[N][N];\nint visite[N];\n\nvoid arete(int a, int b) {\n    G[a][b] = 1;\n    G[b][a] = 1;\n}\n\nvoid dfs(int s) {\n    visite[s] = 1;\n    printf(\"%d \", s);\n    for (int v = 0; v < N; v++) {\n        if (G[s][v] == 1 && !visite[v]) dfs(v);\n    }\n}\n\nint main() {\n    arete(0, 1);\n    arete(0, 2);\n    arete(1, 3);\n    arete(1, 4);\n    arete(2, 5);\n    dfs(0);\n    return 0;\n}\n",
+  },
+  {
+    id: "bfs",
+    title: "Parcours en largeur (BFS)",
+    code: "#include <stdio.h>\n#define N 6\n\nint G[N][N];\nint visite[N];\nint file[N];\nint debut = 0;\nint fin = 0;\n\nvoid arete(int a, int b) {\n    G[a][b] = 1;\n    G[b][a] = 1;\n}\n\nvoid bfs(int depart) {\n    visite[depart] = 1;\n    file[fin++] = depart;\n    while (debut < fin) {\n        int s = file[debut++];\n        printf(\"%d \", s);\n        for (int v = 0; v < N; v++) {\n            if (G[s][v] == 1 && !visite[v]) {\n                visite[v] = 1;\n                file[fin++] = v;\n            }\n        }\n    }\n}\n\nint main() {\n    arete(0, 1);\n    arete(0, 2);\n    arete(1, 3);\n    arete(1, 4);\n    arete(2, 5);\n    bfs(0);\n    return 0;\n}\n",
+  },
+  {
     id: "erreur-fuite",
     title: "Erreur : fuite mémoire",
     expectedError: "LEAK",

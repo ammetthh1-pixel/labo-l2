@@ -22,6 +22,7 @@ export function groupArrays(items: Item[]): Entry[] {
   return out;
 }
 
+const CONTAINERS = ["pile", "stack", "p", "file", "queue", "f", "data"];
 const INDEX_NAMES = ["sommet", "top", "debut", "tete", "fin", "queue", "nb"];
 
 /**
@@ -31,9 +32,12 @@ const INDEX_NAMES = ["sommet", "top", "debut", "tete", "fin", "queue", "nb"];
 export function readIndexes(array: ArrayGroup, items: Item[]) {
   const prefix = array.name.slice(0, array.name.lastIndexOf(".") + 1);
   const found = new Map<string, number>();
+  // Hors d'une struct, seuls une pile ou une file reconnues à leur nom reçoivent des repères
+  // (sinon « debut » et « fin » s'afficheraient aussi sous « visite » ou sous une matrice).
+  const related = prefix !== "" || CONTAINERS.includes(array.name.toLowerCase());
   for (const { name, value } of items) {
     const short = name.slice(prefix.length);
-    if (name.startsWith(prefix) && INDEX_NAMES.includes(short) && value.kind === "int") found.set(short, value.value);
+    if (related && name.startsWith(prefix) && INDEX_NAMES.includes(short) && value.kind === "int") found.set(short, value.value);
   }
   const length = array.cells.length;
   const top = found.get("sommet") ?? found.get("top");

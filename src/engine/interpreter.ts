@@ -16,6 +16,9 @@ type FnType = string;
 type Field = { name: string; type: CType; length?: number };
 const MAX_LENGTH = 1000;
 type Block = { address: number; size: number; typeName: string; cells: Variable[]; freed: boolean };
+const isArrayType = (type: string): boolean => type.endsWith("]");
+/** Le type sans sa dernière dimension : « int[6] » donne « int ». */
+const elementOf = (type: string): string => type.replace(/\[\d+\]$/, "");
 const isStruct = (type: string): boolean => type.startsWith("struct ") && !type.endsWith("*");
 
 /** Variable locale. `value === null` signifie « déclarée mais jamais initialisée ». */
@@ -26,7 +29,9 @@ type Variable = { type: CType; value: number | null; address: number; name: stri
   members?: Variable[];
   array?: boolean;
   /** Pour une case de tableau : ses voisines et son indice (contrôle des limites). */
-  group?: Variable[]; index?: number };
+  group?: Variable[]; index?: number;
+  /** Lignes d'un tableau à deux dimensions. */
+  rows?: Variable[] };
 
 /** Comment une instruction se termine : permet break / continue / return sans exceptions. */
 type Flow = "normal" | "break" | "continue" | "return";
@@ -93,12 +98,21 @@ export class Interpreter {
   /** La pile d'appels : le dernier élément est la fonction en cours d'exécution. */
   private frames: FrameState[] = [];
   private nextFrameId = 1;
+  /** Les variables globales vivent dans un « cadre » à part (n°0), qui n'est jamais dépilé. */
+  private globals: FrameState = {
+    id: 0,
+    fn: { name: "globales", returnType: "void", params: [], body: null, headerLine: 0, declaredAt: 0 },
+    scopes: [new Map()],
+    line: 0,
+  };
   /** Variables vivantes, indexées par leur adresse simulée. */
   private memory = new Map<number, Variable>();
   private nextAddress = 0x7000;
   private structs = new Map<string, Field[]>();
   /** Structures vivantes (pile ou tas), indexées par leur adresse de début. */
   private objects = new Map<number, Variable>();
+  /** Lignes des tableaux à deux dimensions, indexées par leur adresse. */
+  private rows = new Map<number, Variable>();
   private typedefs = new Map<string, CType>();
   /** Constantes entières définies par #define. */
   private constants = new Map<string, number>();
@@ -132,6 +146,7 @@ export class Interpreter {
     if (main.params.length > 0) throw unsupported("Les paramètres de main (argc, argv)", main.body);
 
     try {
+      this.declareGlobals(root);
       this.invoke(main, [], main.headerLine);
       this.reportLeaks();
     } catch (e) {
@@ -166,13 +181,29 @@ export class Interpreter {
         /\)\s*;$/.test(node.text)
       ) {
         this.register(table, node, false);
-      } else if (node.type === "declaration") {
-        throw unsupported("Les variables globales", node);
-      } else {
+      } else if (node.type !== "declaration") {
         throw unsupported("Cette déclaration globale", node);
       }
     }
     return table;
+  }
+
+  /** Comme en C : les globales existent avant main et valent 0 (ou NULL) par défaut. */
+  private declareGlobals(root: SyntaxNode): void {
+    this.frames.push(this.globals);
+    for (const node of root.namedChildren) {
+      const isPrototype = /^\**\s*\w+\s*\(/.test(node.childForFieldName("declarator")?.text ?? "");
+      if (node.type !== "declaration" || isPrototype) continue;
+      if (node.descendantsOfType("call_expression").length > 0) {
+        throw new CompileIssue("Une variable globale ne peut pas être initialisée par un appel de fonction.", node);
+      }
+      this.execDeclaration(node);
+    }
+    for (const variable of this.globals.scopes[0].values()) {
+      for (const cell of variable.fields ?? [variable]) cell.value ??= 0;
+    }
+    this.frames.pop();
+    this.pending = [];
   }
 
   private register(table: Map<string, FunctionInfo>, node: SyntaxNode, isDefinition: boolean): void {
@@ -243,8 +274,15 @@ export class Interpreter {
       }
       // « int t[] » en paramètre est en réalité un pointeur vers la première case.
       if (declarator?.type === "array_declarator" || declarator?.type === "abstract_array_declarator") {
-        type = this.pointerTo(type, declarator);
-        declarator = declarator.childForFieldName("declarator");
+        const sizes: (SyntaxNode | null)[] = [];
+        const first = declarator;
+        while (declarator?.type === "array_declarator" || declarator?.type === "abstract_array_declarator") {
+          sizes.unshift(declarator.childForFieldName("size"));
+          declarator = declarator.childForFieldName("declarator");
+        }
+        if (sizes.length > 2 || (sizes.length === 2 && sizes[1] === null)) throw unsupported("Ce paramètre tableau", item);
+        if (sizes.length === 2) type = `${type}[${this.checkLength(this.constantValue(sizes[1]!), item)}]`;
+        type = this.pointerTo(type, first);
       }
       if (isStruct(type)) throw unsupported("Une struct passée par valeur", item);
       if (declarator === null) {
@@ -355,6 +393,7 @@ export class Interpreter {
       line,
       events,
       stack: this.frames.map((f) => this.buildFrame(f)),
+      ...(this.globals.scopes[0].size > 0 ? { globals: this.buildFrame(this.globals) } : {}),
       heap: [...this.heap.values()].map((b) => ({
         address: b.address,
         size: b.size,
@@ -582,12 +621,18 @@ export class Interpreter {
         type = this.pointerTo(type, target);
         target = target.childForFieldName("declarator");
       }
-      let sizeNode: SyntaxNode | null | undefined;
-      if (target?.type === "array_declarator") {
-        sizeNode = target.childForFieldName("size");
+      const sizes: (SyntaxNode | null)[] = [];
+      while (target?.type === "array_declarator") {
+        sizes.unshift(target.childForFieldName("size"));
         target = target.childForFieldName("declarator");
       }
-      if (target?.type !== "identifier") throw unsupported("Cette déclaration (tableau à deux dimensions)", declarator);
+      if (target?.type !== "identifier" || sizes.length > 2) throw unsupported("Cette déclaration", declarator);
+      let sizeNode: SyntaxNode | null | undefined = sizes[0];
+      if (sizes.length === 2) {
+        const columns = sizes[1];
+        if (columns === null) throw new CompileIssue("Il manque le nombre de colonnes.", declarator);
+        type = `${type}[${this.checkLength(this.evalExpr(columns), declarator)}]`;
+      }
 
       const frame = this.top;
       const name = target.text;
@@ -643,12 +688,32 @@ export class Interpreter {
       this.pending.push({ type: "WRITE", target: { location: "stack", frameId: frame.id, name }, value: { kind: "uninit" } });
       return;
     }
-    const slots = (object.members ?? object.fields) as Variable[];
+    const slots = (object.rows ?? object.members ?? object.fields) as Variable[];
+    if (object.rows) {
+      this.initMatrix(object.rows, items, initializer);
+      return;
+    }
     if (items.length > slots.length) throw new CompileIssue("Trop de valeurs entre les accolades.", initializer);
     if (slots.some((c) => c.fields)) throw unsupported("Initialiser avec { } une struct qui contient un tableau", node);
     // Comme en C : les cases non citées d'une liste { ... } valent 0.
     slots.forEach((cell, i) => {
       this.write(cell, i < items.length ? this.evalTo(cell.type, items[i]) : 0);
+    });
+  }
+
+  /** { {1, 2}, {3, 4} } ligne par ligne, ou { 0 } pour tout mettre à zéro. */
+  private initMatrix(rows: Variable[], items: SyntaxNode[], node: SyntaxNode): void {
+    const nested = items.some((c) => c.type === "initializer_list");
+    const flat = nested ? [] : items;
+    const all = rows.flatMap((r) => r.fields as Variable[]);
+    if (flat.length > all.length || (nested && items.length > rows.length)) {
+      throw new CompileIssue("Trop de valeurs entre les accolades.", node);
+    }
+    rows.forEach((row, i) => {
+      const cells = row.fields as Variable[];
+      const values = nested ? (items[i]?.namedChildren.filter((c) => c.type !== "comment") ?? []) : flat.slice(i * cells.length, (i + 1) * cells.length);
+      if (values.length > cells.length) throw new CompileIssue("Trop de valeurs dans une ligne.", node);
+      cells.forEach((cell, j) => this.write(cell, j < values.length ? this.evalTo(cell.type, values[j]) : 0));
     });
   }
 
@@ -658,6 +723,14 @@ export class Interpreter {
     const nowhere = { startPosition: { row: this.line - 1, column: 0 } } as SyntaxNode;
     if (length !== undefined) {
       const size = this.sizeOf(type, nowhere);
+      if (isArrayType(type)) {
+        const width = Number(type.match(/\[(\d+)\]$/)![1]);
+        const rows = Array.from({ length }, (_, i) =>
+          this.build(`${name}[${i}]`, elementOf(type), width, address + i * size, frameId, block),
+        );
+        rows.forEach((r, i) => Object.assign(r, { group: rows, index: i }));
+        return { ...base, type: `${type}[${length}]`, array: true, rows, fields: rows.flatMap((r) => r.fields!) };
+      }
       const cells: Variable[] = Array.from({ length }, (_, i) => ({
         ...base, name: `${name}[${i}]`, type, address: address + i * size, index: i,
       }));
@@ -674,6 +747,11 @@ export class Interpreter {
   private trackMemory(object: Variable): void {
     if (object.members) this.objects.set(object.address, object);
     for (const cell of object.fields ?? [object]) this.memory.set(cell.address, cell);
+    this.allRows(object).forEach((r) => this.rows.set(r.address, r));
+  }
+
+  private allRows(v: Variable): Variable[] {
+    return [...(v.rows ?? []), ...(v.members ?? []).flatMap((m) => this.allRows(m))];
   }
 
   private checkLength(length: number, node: SyntaxNode): number {
@@ -715,6 +793,8 @@ export class Interpreter {
       const variable = scopes[i].get(name);
       if (variable !== undefined) return variable;
     }
+    const global = this.globals.scopes[0].get(name);
+    if (global !== undefined) return global;
     throw new CompileIssue(`La variable « ${name} » n'est pas déclarée.`, node);
   }
 
@@ -730,6 +810,7 @@ export class Interpreter {
   private release(scope: Map<string, Variable> | undefined): void {
     scope?.forEach((v) => {
       if (v.members) this.objects.delete(v.address);
+      this.allRows(v).forEach((r) => this.rows.delete(r.address));
       for (const cell of v.fields ?? [v]) this.memory.delete(cell.address);
     });
   }
@@ -783,7 +864,9 @@ export class Interpreter {
     if (address === 0) {
       throw new RuntimeFault("NULL_DEREFERENCE", `« ${arg.text} » vaut NULL : il ne désigne aucun tableau.`, node, this.line);
     }
-    const first = this.memory.get(address);
+    // G[i] désigne une ligne entière ; G[i][j] puis t[i] désignent une case.
+    const element = type.slice(0, -1);
+    const first = isArrayType(element) ? this.rows.get(address) : this.memory.get(address);
     if (first === undefined) {
       throw new RuntimeFault("DANGLING_POINTER", `« ${arg.text} » désigne un tableau qui n'existe plus.`, node, this.line);
     }
@@ -798,7 +881,7 @@ export class Interpreter {
         node,
         this.line,
         // [début du tableau, adresse visée] : le dessin s'en sert pour montrer le débordement.
-        [cells[0].address, cells[0].address + position * this.sizeOf(first.type, node)],
+        [cells[0].address, cells[0].address + position * this.sizeOf(element, node)],
       );
     }
     return cell;
@@ -860,7 +943,7 @@ export class Interpreter {
       case "subscript_expression": {
         const array = this.typeOf(field("argument"));
         if (!array.endsWith("*")) throw new CompileIssue(`« ${field("argument").text} » n'est ni un tableau ni un pointeur.`, node);
-        return array.slice(0, -1);
+        return this.decay(array.slice(0, -1), node);
       }
       case "call_expression":
         return this.functions.get(field("function").text)?.returnType ?? "int";
@@ -872,8 +955,7 @@ export class Interpreter {
           if (this.constants.has(node.text)) return "int";
           const type = this.lookup(node.text, node).type;
           // Un tableau utilisé dans une expression devient un pointeur vers sa première case.
-          const bracket = type.indexOf("[");
-          return bracket < 0 ? type : this.pointerTo(type.slice(0, bracket), node);
+          return this.decay(type, node);
         }
       case "parenthesized_expression":
         return this.typeOf(node.namedChild(0) as SyntaxNode);
@@ -893,6 +975,11 @@ export class Interpreter {
       default:
         return "int";
     }
+  }
+
+  /** Un tableau dans une expression devient un pointeur vers son premier élément. */
+  private decay(type: CType, node: SyntaxNode): CType {
+    return isArrayType(type) ? this.pointerTo(elementOf(type), node) : type;
   }
 
   private checkType(expected: CType, node: SyntaxNode): void {
@@ -962,16 +1049,19 @@ export class Interpreter {
           d = d.childForFieldName("declarator") as SyntaxNode;
         }
         let length: number | undefined;
-        if (d.type === "array_declarator") {
+        const sizes: number[] = [];
+        while (d.type === "array_declarator") {
           const size = d.childForFieldName("size");
           if (size === null) throw unsupported("Un champ tableau sans taille", item);
-          length = this.checkLength(this.constantValue(size), item);
+          sizes.unshift(this.checkLength(this.constantValue(size), item));
           d = d.childForFieldName("declarator") as SyntaxNode;
         }
+        if (sizes.length > 2) throw unsupported("Un tableau à trois dimensions", item);
+        length = sizes[0];
         if (d.type !== "field_identifier" || isStruct(type)) {
           throw unsupported("Ce champ (tableau à deux dimensions ou struct imbriquée)", item);
         }
-        fields.push({ name: d.text, type, length });
+        fields.push({ name: d.text, type: sizes.length === 2 ? `${type}[${sizes[1]}]` : type, length });
       }
     }
   }
@@ -984,6 +1074,7 @@ export class Interpreter {
   }
 
   private sizeOf(type: CType, node: SyntaxNode): number {
+    if (isArrayType(type)) return this.sizeOf(elementOf(type), node) * Number(type.match(/\[(\d+)\]$/)![1]);
     if (type.endsWith("*")) return 8;
     if (type === "int") return 4;
     if (type === "char") return 1;
@@ -998,9 +1089,10 @@ export class Interpreter {
     let align = 1;
     const fields = declared.map((f) => {
       const s = this.sizeOf(f.type, node);
-      const at = Math.ceil(size / s) * s;
+      const unit = this.sizeOf(f.type.replace(/\[.*$/, ""), node);
+      const at = Math.ceil(size / unit) * unit;
       size = at + s * (f.length ?? 1);
-      align = Math.max(align, s);
+      align = Math.max(align, unit);
       return { ...f, at };
     });
     return { size: Math.ceil(size / align) * align, fields };
@@ -1141,7 +1233,7 @@ export class Interpreter {
         return this.valueAt(this.field(node), node);
 
       case "subscript_expression":
-        return this.read(this.element(node), node);
+        return this.valueAt(this.element(node), node);
 
       case "sizeof_expression": {
         const type = node.childForFieldName("type");
@@ -1151,6 +1243,10 @@ export class Interpreter {
         if (inner?.type === "identifier" && !this.typedefs.has(inner.text)) {
           const array = this.lookup(inner.text, inner);
           if (array.array) return this.sizeOf(array.fields?.[0].type as CType, node) * (array.fields?.length ?? 0);
+        }
+        if (inner?.type === "subscript_expression") {
+          const row = this.typeOf(inner.childForFieldName("argument") as SyntaxNode).slice(0, -1);
+          if (isArrayType(row)) return this.sizeOf(row, node);
         }
         // sizeof(Pile) peut être lu par l'analyseur comme une expression entre parenthèses.
         const alias = value ? this.typedefs.get(value.text.replace(/^\(\s*|\s*\)$/g, "")) : undefined;

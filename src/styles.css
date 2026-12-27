@@ -101,3 +101,19 @@ button.primary { background: var(--ac); color: var(--ac-fg); border-color: var(-
 .memory .slot-overflow rect { fill: var(--error); stroke: #d33; stroke-width: 2; stroke-dasharray: 4 3; }
 .memory svg .slot-index { fill: var(--mut); font-size: 10px; }
 .memory svg .slot-mark { fill: var(--ac); font-weight: 700; font-size: 10px; }
+
+/* Arbres */
+.memory .port-line { fill: none; stroke: var(--bd); stroke-width: 1; }
+.memory .box-focus > rect { stroke: var(--ac); stroke-width: 3.5; fill: var(--active); }
+
+/* Graphes */
+.graph .edge { fill: none; }
+.graph .vertex circle { fill: var(--panel); stroke: var(--ac); stroke-width: 2; }
+.memory.graph svg .weight { fill: var(--ac); font-weight: 700; }
+
+/* Parcours : visité (rempli), en attente (pointillés), courant (contour épais) */
+.graph .vertex.visited circle { fill: var(--active); }
+.graph .vertex.waiting circle { stroke-dasharray: 4 3; }
+.graph .vertex.current circle { stroke-width: 5; }
+.traversal p { margin: 6px 0; }
+.chip { display: inline-block; min-width: 1.8em; margin-right: 4px; text-align: center; border: 1px solid var(--ac); border-radius: 6px; }

@@ -85,8 +85,8 @@ export function describeEvent(event: TraceEvent): string {
  */
 export function changedVariables(previous: Snapshot | undefined, current: Snapshot): Set<string> {
   const changed = new Set<string>();
-  for (const frame of current.stack) {
-    const before = previous?.stack.find((f) => f.id === frame.id);
+  for (const frame of current.globals ? [current.globals, ...current.stack] : current.stack) {
+    const before = frame.id === 0 ? previous?.globals : previous?.stack.find((f) => f.id === frame.id);
     for (const [name, value] of Object.entries(frame.variables)) {
       const old = before?.variables[name];
       if (old === undefined || JSON.stringify(old) !== JSON.stringify(value)) {

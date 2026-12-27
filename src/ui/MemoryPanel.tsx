@@ -16,7 +16,7 @@ export function MemoryPanel({ snapshot }: { snapshot: Snapshot }) {
           ))}
         </defs>
         {boxes.map((box) => (
-          <g key={box.key} className={`box box-${box.state}`}>
+          <g key={box.key} className={`box box-${box.state}${box.focus ? " box-focus" : ""}`}>
             <rect x={box.x} y={box.y} width={box.width} height={box.height} rx="6" />
             <text x={box.x + 8} y={box.y + 15} fontWeight="bold">{box.title}</text>
             {box.rows.map((r) => (
@@ -25,9 +25,22 @@ export function MemoryPanel({ snapshot }: { snapshot: Snapshot }) {
                 <tspan x={box.x + box.width - 8} textAnchor="end">{r.text}</tspan>
               </text>
             ))}
+            {box.ports?.map((port, side) => (
+              <text key={side} x={box.x + (side === 0 ? box.width / 4 : (3 * box.width) / 4)} y={box.y + box.height - ROW / 2 + 4} textAnchor="middle">
+                {port}
+              </text>
+            ))}
+            {box.ports ? (
+              <path className="port-line" d={`M${box.x} ${box.y + box.height - ROW} h${box.width} m${-box.width / 2} 0 v${ROW}`} />
+            ) : null}
             {box.slots.map((s) => (
               <g key={`${s.x}:${s.y}`} className={`slot slot-${s.state}`}>
-                <text x={s.x + CELL / 2} y={s.y + 10} textAnchor="middle" className="slot-index">{s.index}</text>
+                {s.noIndex ? null : (
+                  <text x={s.x + CELL / 2} y={s.y + 10} textAnchor="middle" className="slot-index">{s.index}</text>
+                )}
+                {s.rowLabel === undefined ? null : (
+                  <text x={s.x - 9} y={s.y + 28} textAnchor="middle" className="slot-index">{s.rowLabel}</text>
+                )}
                 <rect x={s.x} y={s.y + 13} width={CELL} height={ROW} />
                 <text x={s.x + CELL / 2} y={s.y + 28} textAnchor="middle">{s.text}</text>
                 {s.marks.map((m, i) => (

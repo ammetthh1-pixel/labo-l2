@@ -81,6 +81,8 @@ export type Snapshot = {
   /** Une ligne peut produire plusieurs événements (ex. : a->next = malloc(...)). */
   events: TraceEvent[];
   stack: Frame[];
+  /** Variables globales (cadre n°0), absentes s'il n'y en a pas. */
+  globals?: Frame;
   heap: HeapBlock[];
   stdout: string[];
 };
