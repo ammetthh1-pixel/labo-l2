@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useReducer, useState } from "react";
-import { CodeEditor } from "./ui/CodeEditor";
+import { lazy, Suspense, useEffect, useMemo, useReducer, useState } from "react";
+import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { MemoryPanel } from "./ui/MemoryPanel";
 import { GraphPanel } from "./ui/GraphPanel";
 import { Controls } from "./ui/Controls";
@@ -8,6 +8,9 @@ import { EXAMPLES } from "./ui/examples";
 import { initialPlayer, playerReducer } from "./ui/player";
 import { loadCode, saveCode } from "./ui/storage";
 import { useRunner } from "./ui/useRunner";
+
+// L'éditeur est le plus gros morceau : la page s'affiche sans l'attendre.
+const CodeEditor = lazy(() => import("./ui/CodeEditor").then((m) => ({ default: m.CodeEditor })));
 
 export function App() {
   const [code, setCode] = useState<string>(() => loadCode() ?? EXAMPLES[0].code);
@@ -79,13 +82,17 @@ export function App() {
             </button>
           </div>
 
-          <CodeEditor
-            value={code}
-            onChange={setCode}
-            activeLine={snapshot?.line ?? null}
-            pausedLines={pausedLines}
-            errorLine={stale ? null : (firstDiagnostic?.line ?? null)}
-          />
+          <ErrorBoundary>
+            <Suspense fallback={<div className="editor loading">Chargement de l'éditeur…</div>}>
+            <CodeEditor
+              value={code}
+              onChange={setCode}
+              activeLine={snapshot?.line ?? null}
+              pausedLines={pausedLines}
+              errorLine={stale ? null : (firstDiagnostic?.line ?? null)}
+            />
+            </Suspense>
+          </ErrorBoundary>
 
           {runner.diagnostics.length > 0 ? (
             <div className="banner banner-error" role="alert">
@@ -124,8 +131,9 @@ export function App() {
                 d'appels, les variables et la console.
               </p>
               <p className="muted">
-                Pour l'instant : variables <code>int</code> et <code>char</code>, boucles, conditions, fonctions,
-                récursivité et <code>printf</code>.
+                Disponible : fonctions et récursivité, pointeurs, <code>struct</code>, <code>malloc</code>, tableaux, arbres
+                et graphes. Pas encore : <code>float</code>, <code>switch</code>, <code>scanf</code>, chaînes de caractères
+                modifiables.
               </p>
             </div>
           ) : (

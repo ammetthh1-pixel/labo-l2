@@ -1,6 +1,10 @@
 import type { RunResult, WorkerRequest, WorkerResponse } from "./types";
 
+/** Temps laissé au téléchargement du moteur (connexion lente). */
+const LOAD_TIMEOUT_MS = 90_000;
+
 type Pending = {
+  timeoutMs: number;
   resolve: (result: RunResult) => void;
   timer: ReturnType<typeof setTimeout>;
 };
@@ -20,9 +24,9 @@ export class EngineClient {
 
     return new Promise<RunResult>((resolve) => {
       const timer = setTimeout(() => {
-        this.killWorker("Délai dépassé : le programme a été arrêté.");
-      }, timeoutMs);
-      this.pending.set(id, { resolve, timer });
+        this.killWorker("Le moteur n'a pas pu se charger : vérifie ta connexion puis relance.");
+      }, LOAD_TIMEOUT_MS);
+      this.pending.set(id, { resolve, timer, timeoutMs });
       const request: WorkerRequest = { id, source };
       worker.postMessage(request);
     });
@@ -40,6 +44,11 @@ export class EngineClient {
       const entry = this.pending.get(message.id);
       if (entry === undefined) return;
       clearTimeout(entry.timer);
+      if ("started" in message) {
+        // Le délai d'exécution ne commence qu'une fois le moteur prêt.
+        entry.timer = setTimeout(() => this.killWorker("Délai dépassé : le programme a été arrêté."), entry.timeoutMs);
+        return;
+      }
       this.pending.delete(message.id);
       entry.resolve(
         "fatal" in message
@@ -47,6 +56,8 @@ export class EngineClient {
           : message.result,
       );
     });
+    // Le script du worker lui-même peut échouer à se télécharger.
+    worker.addEventListener("error", () => this.killWorker("Le moteur n'a pas pu se charger : vérifie ta connexion puis relance."));
     this.worker = worker;
     return worker;
   }

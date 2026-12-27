@@ -26,5 +26,6 @@ export type RunOptions = {
 /** Messages échangés entre l'interface et le Web Worker. */
 export type WorkerRequest = { id: number; source: string };
 export type WorkerResponse =
+  | { id: number; started: true } // parseur chargé : l'exécution commence
   | { id: number; result: RunResult }
   | { id: number; fatal: string };

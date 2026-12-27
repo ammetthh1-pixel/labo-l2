@@ -15,6 +15,7 @@ type CType = string;
 type FnType = string;
 type Field = { name: string; type: CType; length?: number };
 const MAX_LENGTH = 1000;
+const MAX_RECORDED = 1_000_000;
 type Block = { address: number; size: number; typeName: string; cells: Variable[]; freed: boolean };
 const isArrayType = (type: string): boolean => type.endsWith("]");
 /** Le type sans sa dernière dimension : « int[6] » donne « int ». */
@@ -125,6 +126,8 @@ export class Interpreter {
   private pending: TraceEvent[] = [];
   private stdout: string[] = [];
   private ticks = 0;
+  /** Nombre de valeurs recopiées dans la trace : borne la mémoire du navigateur. */
+  private recorded = 0;
   private line = 1;
 
   constructor(options: RunOptions = {}) {
@@ -384,6 +387,14 @@ export class Interpreter {
         line,
       );
     }
+    if (options.force !== true && this.recorded > MAX_RECORDED) {
+      throw new RuntimeFault(
+        "STEP_LIMIT",
+        "La trace devient trop grosse pour le navigateur : essaie avec des tableaux plus petits ou moins de répétitions.",
+        null,
+        line,
+      );
+    }
     if (options.paused !== true && this.frames.length > 0) this.top.line = line;
     this.line = line;
     const events = this.pending;
@@ -403,6 +414,12 @@ export class Interpreter {
       })),
       stdout: [...this.stdout],
     });
+    const snapshot = this.snapshots[this.snapshots.length - 1];
+    for (const f of snapshot.globals ? [snapshot.globals, ...snapshot.stack] : snapshot.stack) {
+      this.recorded += Object.keys(f.variables).length;
+    }
+    this.recorded += snapshot.stdout.length;
+    for (const b of snapshot.heap) this.recorded += b.cells.length;
   }
 
   /** Filet de sécurité : compte les opérations, même celles qui ne produisent aucun pas visible. */

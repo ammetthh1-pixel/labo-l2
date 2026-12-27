@@ -74,7 +74,7 @@ export function CallStackPanel({ snapshot, previous }: StepProps) {
                       const address = frame.addresses?.[cells[0].name];
                       return (
                         <tr key={entry.name} className={isChanged ? "changed" : undefined}>
-                          <th scope="row">{isArray(entry) ? `${entry.name}[${cells.length}]` : entry.name}</th>
+                          <th scope="row">{isArray(entry) && !entry.name.endsWith("]") ? `${entry.name}[${cells.length}]` : entry.name}</th>
                           <td>
                             {isArray(entry) ? (
                               `{ ${cells.slice(0, 12).map((c) => formatValue(c.value)).join(", ")}${cells.length > 12 ? ", …" : ""} }`

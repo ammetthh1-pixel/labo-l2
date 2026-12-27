@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { getParser } from "./parser";
 import { runC } from "./run";
 import type { WorkerRequest, WorkerResponse } from "./types";
 
@@ -12,6 +13,9 @@ self.addEventListener("message", async (event: MessageEvent<WorkerRequest>) => {
   const { id, source } = event.data;
   let response: WorkerResponse;
   try {
+    // Le premier chargement du parseur peut être long sur une connexion lente : il est signalé à part.
+    await getParser(config);
+    self.postMessage({ id, started: true } satisfies WorkerResponse);
     response = { id, result: await runC(source, config) };
   } catch (e) {
     response = { id, fatal: e instanceof Error ? e.message : String(e) };
