@@ -21,10 +21,12 @@ export type RunOptions = {
   maxTicks?: number;
   /** Nombre maximal d'appels de fonctions imbriqués avant erreur STACK_OVERFLOW. */
   maxDepth?: number;
+  /** Ce qui a été tapé au clavier (une ligne par saisie). */
+  stdin?: string;
 };
 
 /** Messages échangés entre l'interface et le Web Worker. */
-export type WorkerRequest = { id: number; source: string };
+export type WorkerRequest = { id: number; source: string; stdin?: string };
 export type WorkerResponse =
   | { id: number; started: true } // parseur chargé : l'exécution commence
   | { id: number; result: RunResult }

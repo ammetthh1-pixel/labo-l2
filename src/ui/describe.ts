@@ -23,6 +23,10 @@ export function formatValue(value: Value): string {
       return "?";
     case "int":
       return String(value.value);
+    case "float": {
+      const short = String(Number(value.value.toPrecision(6)));
+      return /^-?\d+$/.test(short) ? `${short}.0` : short;
+    }
     case "char":
       return `'${visibleChar(value.value)}' (${value.value.charCodeAt(0)})`;
     case "pointer":
@@ -42,6 +46,7 @@ const ERROR_TITLES: Record<ErrorCode, string> = {
   DIVISION_BY_ZERO: "Division par zéro",
   UNINITIALIZED_READ: "Lecture d'une valeur non initialisée",
   STACK_OVERFLOW: "Dépassement de pile (récursion infinie ?)",
+  READ_ONLY_WRITE: "Écriture dans une chaîne en lecture seule",
 };
 
 export function errorTitle(code: ErrorCode): string {
@@ -74,6 +79,10 @@ export function describeEvent(event: TraceEvent): string {
       return `free libère le bloc ${hex(event.address)}.`;
     case "STDOUT":
       return `printf affiche « ${event.text.replace(/\n/g, "↵")} ».`;
+    case "INPUT":
+      return `scanf lit « ${event.text} » au clavier.`;
+    case "INPUT_WAIT":
+      return "Le programme attend une saisie au clavier.";
     case "ERROR":
       return `${errorTitle(event.code)} : ${event.message}`;
   }
@@ -95,4 +104,11 @@ export function changedVariables(previous: Snapshot | undefined, current: Snapsh
     }
   }
   return changed;
+}
+
+/** Version courte pour une case de tableau, où la place manque. */
+export function formatCell(value: Value): string {
+  if (value.kind === "char") return `'${visibleChar(value.value)}'`;
+  if (value.kind === "float") return String(Number(value.value.toPrecision(4)));
+  return formatValue(value);
 }

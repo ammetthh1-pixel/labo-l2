@@ -13,6 +13,7 @@ export type Value =
   | { kind: "uninit" }
   | { kind: "int"; value: number }
   | { kind: "char"; value: string }
+  | { kind: "float"; value: number }
   | { kind: "pointer"; address: Address | null };
 
 /** Une case nommée d'un bloc du tas : champ de struct ("val", "next") ou élément de tableau ("[0]"). */
@@ -61,7 +62,8 @@ export type ErrorCode =
   | "STEP_LIMIT"
   | "DIVISION_BY_ZERO"
   | "UNINITIALIZED_READ"
-  | "STACK_OVERFLOW";
+  | "STACK_OVERFLOW"
+  | "READ_ONLY_WRITE";
 
 /** Événement atomique : « pourquoi » la mémoire a changé. */
 export type TraceEvent =
@@ -71,6 +73,8 @@ export type TraceEvent =
   | { type: "ALLOC"; address: Address; size: number; typeName: string }
   | { type: "FREE"; address: Address }
   | { type: "STDOUT"; text: string }
+  | { type: "INPUT"; text: string }
+  | { type: "INPUT_WAIT" }
   | { type: "ERROR"; code: ErrorCode; message: string; addresses?: Address[] };
 
 /** Photographie complète de l'état APRÈS l'exécution d'une ligne. */

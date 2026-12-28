@@ -10,13 +10,13 @@ const config = {
 };
 
 self.addEventListener("message", async (event: MessageEvent<WorkerRequest>) => {
-  const { id, source } = event.data;
+  const { id, source, stdin } = event.data;
   let response: WorkerResponse;
   try {
     // Le premier chargement du parseur peut être long sur une connexion lente : il est signalé à part.
     await getParser(config);
     self.postMessage({ id, started: true } satisfies WorkerResponse);
-    response = { id, result: await runC(source, config) };
+    response = { id, result: await runC(source, config, { stdin }) };
   } catch (e) {
     response = { id, fatal: e instanceof Error ? e.message : String(e) };
   }

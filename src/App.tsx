@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useReducer, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { MemoryPanel } from "./ui/MemoryPanel";
 import { GraphPanel } from "./ui/GraphPanel";
@@ -22,11 +22,30 @@ export function App() {
   // Sauvegarde automatique du code (en attendant les comptes utilisateurs).
   useEffect(() => saveCode(code), [code]);
 
-  // Nouvelle trace : on repart du premier pas, sans lecture automatique.
+  /** Saisies déjà tapées pendant cette exécution. */
+  const stdin = useRef("");
+
+  // Nouvelle trace : premier pas. Mais pour un programme interactif, on va au bout, comme dans un terminal :
+  // jusqu'à la prochaine saisie attendue, ou jusqu'au résultat. ⏮ permet ensuite de tout revoir pas à pas.
   useEffect(() => {
     setPlaying(false);
-    dispatch({ type: "reset", last: runner.trace === null ? -1 : runner.trace.snapshots.length - 1 });
+    const all = runner.trace?.snapshots ?? [];
+    const last = all.length - 1;
+    dispatch({ type: "reset", last });
+    const waits = all[last]?.events.some((e) => e.type === "INPUT_WAIT") === true;
+    if (waits || stdin.current !== "") dispatch({ type: "goto", step: last });
   }, [runner.trace]);
+
+  const execute = () => {
+    stdin.current = "";
+    void runner.run(code);
+  };
+  // L'exécution est déterministe : on rejoue le même programme avec la saisie en plus.
+  const type = (line: string) => {
+    if (runner.ranSource === null || runner.status === "running") return;
+    stdin.current += `${line}\n`;
+    void runner.run(runner.ranSource, stdin.current);
+  };
 
   // Lecture automatique : un pas à chaque tic, arrêt à la fin.
   useEffect(() => {
@@ -77,7 +96,7 @@ export function App() {
                 </option>
               ))}
             </select>
-            <button className="primary" onClick={() => void runner.run(code)} disabled={runner.status === "running"}>
+            <button className="primary" onClick={execute} disabled={runner.status === "running"}>
               {runner.status === "running" ? "Exécution…" : "▶ Exécuter"}
             </button>
           </div>
@@ -131,9 +150,8 @@ export function App() {
                 d'appels, les variables et la console.
               </p>
               <p className="muted">
-                Disponible : fonctions et récursivité, pointeurs, <code>struct</code>, <code>malloc</code>, tableaux, arbres
-                et graphes. Pas encore : <code>float</code>, <code>switch</code>, <code>scanf</code>, chaînes de caractères
-                modifiables.
+                Disponible : fonctions, pointeurs, <code>struct</code>, <code>malloc</code>, tableaux, chaînes,
+                <code>float</code>, <code>switch</code>, <code>scanf</code>, arbres et graphes.
               </p>
             </div>
           ) : (
@@ -142,7 +160,7 @@ export function App() {
               <CallStackPanel snapshot={snapshot} previous={previous} />
               <GraphPanel snapshot={snapshot} history={snapshots.slice(0, player.step + 1)} />
               <MemoryPanel snapshot={snapshot} />
-              <ConsolePanel snapshot={snapshot} />
+              <ConsolePanel snapshot={snapshot} onInput={type} />
             </>
           )}
         </section>

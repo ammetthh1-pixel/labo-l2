@@ -119,3 +119,7 @@ button.primary { background: var(--ac); color: var(--ac-fg); border-color: var(-
 .chip { display: inline-block; min-width: 1.8em; margin-right: 4px; text-align: center; border: 1px solid var(--ac); border-radius: 6px; }
 
 .editor.loading { display: grid; place-items: center; color: var(--mut); }
+
+/* Saisie au clavier */
+.input-line { display: flex; gap: 6px; margin-top: 6px; }
+.input-line input { flex: 1; min-width: 0; font: 0.9rem ui-monospace, Menlo, Consolas, monospace; padding: 8px; border: 2px solid var(--ac); border-radius: 8px; background: var(--panel); color: var(--fg); }

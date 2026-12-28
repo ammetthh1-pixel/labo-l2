@@ -18,7 +18,7 @@ export class EngineClient {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
 
-  run(source: string, timeoutMs = 5000): Promise<RunResult> {
+  run(source: string, stdin = "", timeoutMs = 5000): Promise<RunResult> {
     const worker = this.ensureWorker();
     const id = this.nextId++;
 
@@ -27,7 +27,7 @@ export class EngineClient {
         this.killWorker("Le moteur n'a pas pu se charger : vérifie ta connexion puis relance.");
       }, LOAD_TIMEOUT_MS);
       this.pending.set(id, { resolve, timer, timeoutMs });
-      const request: WorkerRequest = { id, source };
+      const request: WorkerRequest = { id, source, stdin };
       worker.postMessage(request);
     });
   }

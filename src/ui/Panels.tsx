@@ -1,8 +1,16 @@
-import type { Snapshot } from "../trace/trace";
+import { useState } from "react";
+import type { Snapshot, Value } from "../trace/trace";
 import { groupArrays, isArray } from "./arrays";
 import { changedVariables, describeEvent, errorTitle, formatValue } from "./describe";
 
 type StepProps = { snapshot: Snapshot; previous: Snapshot | undefined };
+
+/** Un tableau de char se lit comme une chaîne, jusqu'au premier '\0'. */
+function asText(values: Value[]): string {
+  const text = values.map((v) => (v.kind === "char" ? v.value : "")).join("");
+  const end = text.indexOf("\0");
+  return JSON.stringify(end < 0 ? text : text.slice(0, end));
+}
 
 /** « Ce qui vient de se passer » : une phrase par événement du pas courant. */
 export function EventsPanel({
@@ -77,7 +85,11 @@ export function CallStackPanel({ snapshot, previous }: StepProps) {
                           <th scope="row">{isArray(entry) && !entry.name.endsWith("]") ? `${entry.name}[${cells.length}]` : entry.name}</th>
                           <td>
                             {isArray(entry) ? (
-                              `{ ${cells.slice(0, 12).map((c) => formatValue(c.value)).join(", ")}${cells.length > 12 ? ", …" : ""} }`
+                              cells.every((c) => c.value.kind === "char") ? (
+                                asText(cells.map((c) => c.value))
+                              ) : (
+                                `{ ${cells.slice(0, 12).map((c) => formatValue(c.value)).join(", ")}${cells.length > 12 ? ", …" : ""} }`
+                              )
                             ) : (
                               <>
                                 {formatValue(entry.value)}
@@ -102,13 +114,37 @@ export function CallStackPanel({ snapshot, previous }: StepProps) {
   );
 }
 
-export function ConsolePanel({ snapshot }: { snapshot: Snapshot }) {
+export function ConsolePanel({ snapshot, onInput }: { snapshot: Snapshot; onInput?: (line: string) => void }) {
   const text = snapshot.stdout.join("");
+  const waiting = snapshot.events.some((e) => e.type === "INPUT_WAIT");
   return (
     <section className="panel" aria-label="Console">
       <h2>Console</h2>
       <pre className="console">{text === "" ? <span className="muted">(rien d'affiché pour l'instant)</span> : text}</pre>
+      {waiting && onInput ? <InputLine key={snapshot.stdout.length} onInput={onInput} /> : null}
     </section>
+  );
+}
+
+function InputLine({ onInput }: { onInput: (line: string) => void }) {
+  const [line, setLine] = useState("");
+  return (
+    <div className="input-line">
+      <input
+        autoFocus
+        value={line}
+        onChange={(e) => setLine(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") onInput(line);
+        }}
+        aria-label="Saisie au clavier"
+        placeholder="Le programme attend : tape ta saisie puis Entrée"
+        autoComplete="off"
+        autoCapitalize="off"
+        spellCheck={false}
+      />
+      <button className="primary" onClick={() => onInput(line)}>Entrée</button>
+    </div>
   );
 }
 

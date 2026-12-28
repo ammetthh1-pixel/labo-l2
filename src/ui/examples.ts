@@ -130,6 +130,21 @@ int main() {
     code: "#include <stdio.h>\n#define N 6\n\nint G[N][N];\nint visite[N];\nint file[N];\nint debut = 0;\nint fin = 0;\n\nvoid arete(int a, int b) {\n    G[a][b] = 1;\n    G[b][a] = 1;\n}\n\nvoid bfs(int depart) {\n    visite[depart] = 1;\n    file[fin++] = depart;\n    while (debut < fin) {\n        int s = file[debut++];\n        printf(\"%d \", s);\n        for (int v = 0; v < N; v++) {\n            if (G[s][v] == 1 && !visite[v]) {\n                visite[v] = 1;\n                file[fin++] = v;\n            }\n        }\n    }\n}\n\nint main() {\n    arete(0, 1);\n    arete(0, 2);\n    arete(1, 3);\n    arete(1, 4);\n    arete(2, 5);\n    bfs(0);\n    return 0;\n}\n",
   },
   {
+    id: "saisie",
+    title: "Saisie au clavier : scanf et moyenne",
+    code: "#include <stdio.h>\n\nint main() {\n    char nom[20];\n    int n;\n    float note, somme = 0;\n\n    printf(\"Ton nom : \");\n    scanf(\"%s\", nom);\n    printf(\"Combien de notes ? \");\n    scanf(\"%d\", &n);\n    for (int i = 0; i < n; i++) {\n        printf(\"Note %d : \", i + 1);\n        scanf(\"%f\", &note);\n        somme += note;\n    }\n    if (n > 0) printf(\"%s, ta moyenne est %.2f\\n\", nom, somme / n);\n    return 0;\n}\n",
+  },
+  {
+    id: "menu",
+    title: "Menu avec switch",
+    code: "#include <stdio.h>\n\nint main() {\n    int choix;\n    do {\n        printf(\"1) Carre  2) Racine  0) Quitter : \");\n        scanf(\"%d\", &choix);\n        switch (choix) {\n            case 1:\n                printf(\"Le carre de 7 est %d\\n\", 7 * 7);\n                break;\n            case 2:\n                printf(\"La racine de 2 est %.4f\\n\", 1.4142135);\n                break;\n            case 0:\n                printf(\"Au revoir !\\n\");\n                break;\n            default:\n                printf(\"Choix inconnu\\n\");\n        }\n    } while (choix != 0);\n    return 0;\n}\n",
+  },
+  {
+    id: "chaines",
+    title: "Chaînes de caractères modifiables",
+    code: "#include <stdio.h>\n#include <string.h>\n\nint main() {\n    char mot[] = \"laboratoire\";\n    int n = strlen(mot);\n    for (int i = 0; i < n / 2; i++) {\n        char t = mot[i];\n        mot[i] = mot[n - 1 - i];\n        mot[n - 1 - i] = t;\n    }\n    printf(\"%s (%d lettres)\\n\", mot, n);\n    return 0;\n}\n",
+  },
+  {
     id: "erreur-fuite",
     title: "Erreur : fuite mémoire",
     expectedError: "LEAK",

@@ -1,6 +1,6 @@
 import type { Address, Snapshot, Value } from "../trace/trace";
 import { groupArrays, isArray, readIndexes, type Item } from "./arrays";
-import { formatValue } from "./describe";
+import { formatCell, formatValue } from "./describe";
 import { childFields, placeTrees } from "./treeLayout";
 
 export const ROW = 22;
@@ -109,7 +109,8 @@ function makeBox(
       if (address !== undefined) {
         anchors.set(address, { x: x + CELL / 2, y: top + 13, from: "top" });
       }
-      const text = link(item, x + CELL / 2, top + 24);
+      const linked = link(item, x + CELL / 2, top + 24);
+      const text = linked === "●" ? linked : formatCell(item.value);
       slots.push({
         x, y: top, index: i, text, marks: marks(i), state: used(i) ? "used" : "free",
         noIndex: row !== undefined && row > 0,

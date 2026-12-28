@@ -158,7 +158,7 @@ describe("diagnostics (avant exécution)", () => {
   });
 
   it("fonctionnalités des étapes suivantes : message clair", async () => {
-    const pointer = failure(await runC("int main() { float f; return 0; }", config));
+    const pointer = failure(await runC("int main() { long f; return 0; }", config));
     expect(pointer[0].message).toContain("pas encore supporté");
     const union = failure(await runC("int main() { union U u; return 0; }", config));
     expect(union[0].message).toContain("pas encore supporté");

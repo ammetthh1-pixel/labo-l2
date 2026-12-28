@@ -15,11 +15,19 @@ type CType = string;
 type FnType = string;
 type Field = { name: string; type: CType; length?: number };
 const MAX_LENGTH = 1000;
-const MAX_RECORDED = 1_000_000;
+const MAX_RECORDED = 100_000;
 type Block = { address: number; size: number; typeName: string; cells: Variable[]; freed: boolean };
 const isArrayType = (type: string): boolean => type.endsWith("]");
 /** Le type sans sa dernière dimension : « int[6] » donne « int ». */
 const elementOf = (type: string): string => type.replace(/\[\d+\]$/, "");
+const isFloat = (type: string): boolean => type === "float" || type === "double";
+/** scanf, getchar ou fgets n'ont plus rien à lire : l'exécution s'arrête là en attendant une saisie. */
+class NeedInput {
+  readonly line: number;
+  constructor(line: number) {
+    this.line = line;
+  }
+}
 const isStruct = (type: string): boolean => type.startsWith("struct ") && !type.endsWith("*");
 
 /** Variable locale. `value === null` signifie « déclarée mais jamais initialisée ». */
@@ -31,6 +39,8 @@ type Variable = { type: CType; value: number | null; address: number; name: stri
   array?: boolean;
   /** Pour une case de tableau : ses voisines et son indice (contrôle des limites). */
   group?: Variable[]; index?: number;
+  /** Case d'une chaîne littérale : la modifier est une erreur. */
+  readonly?: boolean;
   /** Lignes d'un tableau à deux dimensions. */
   rows?: Variable[] };
 
@@ -88,7 +98,7 @@ class RuntimeFault extends Error {
 const unsupported = (what: string, node: SyntaxNode): CompileIssue =>
   new CompileIssue(`${what} n'est pas encore supporté par le laboratoire.`, node);
 
-const isCType = (text: string | undefined): text is CType => /^(int|char|struct \w+)\*{0,2}$/.test(text ?? "");
+const isCType = (text: string | undefined): text is CType => /^(int|char|float|double|struct \w+)\*{0,2}$/.test(text ?? "");
 
 export class Interpreter {
   private readonly maxSnapshots: number;
@@ -116,7 +126,11 @@ export class Interpreter {
   private rows = new Map<number, Variable>();
   private typedefs = new Map<string, CType>();
   /** Constantes entières définies par #define. */
-  private constants = new Map<string, number>();
+  private constants = new Map<string, number>([["EXIT_SUCCESS", 0], ["EXIT_FAILURE", 1]]);
+  /** Saisies au clavier, ce qui en a été lu, et ce qui est déjà affiché à la console. */
+  private readonly input: string;
+  private inputPos = 0;
+  private echoed = 0;
   private heap = new Map<number, Block>();
   private nextHeap = 0x1000;
   /** Valeur renvoyée par le dernier appel terminé (null : void, ou aucun return). */
@@ -134,6 +148,7 @@ export class Interpreter {
     this.maxSnapshots = options.maxSnapshots ?? 5000;
     this.maxTicks = options.maxTicks ?? 200_000;
     this.maxDepth = options.maxDepth ?? 200;
+    this.input = options.stdin ?? "";
   }
 
   // ===================================================================
@@ -153,6 +168,11 @@ export class Interpreter {
       this.invoke(main, [], main.headerLine);
       this.reportLeaks();
     } catch (e) {
+      if (e instanceof NeedInput) {
+        this.pending.push({ type: "INPUT_WAIT" });
+        this.emit(e.line, { force: true });
+        return { snapshots: this.snapshots };
+      }
       if (!(e instanceof RuntimeFault)) throw e;
       this.pending.push({ type: "ERROR", code: e.code, message: e.message, addresses: e.addresses });
       this.emit(e.line, { force: true });
@@ -387,7 +407,7 @@ export class Interpreter {
         line,
       );
     }
-    if (options.force !== true && this.recorded > MAX_RECORDED) {
+    if (options.force !== true && this.recorded >= MAX_RECORDED) {
       throw new RuntimeFault(
         "STEP_LIMIT",
         "La trace devient trop grosse pour le navigateur : essaie avec des tableaux plus petits ou moins de répétitions.",
@@ -454,6 +474,7 @@ export class Interpreter {
 
   private valueOf(type: CType, n: number): Value {
     if (type.endsWith("*")) return { kind: "pointer", address: n === 0 ? null : n };
+    if (isFloat(type)) return { kind: "float", value: n };
     return type === "char"
       ? { kind: "char", value: String.fromCharCode(n & 0xff) }
       : { kind: "int", value: n };
@@ -481,13 +502,12 @@ export class Interpreter {
         return "normal";
 
       case "compound_statement": {
+        // Pas de « finally » : en cas d'erreur ou d'attente, les variables du bloc restent visibles.
         const scopes = this.top.scopes;
         scopes.push(new Map());
-        try {
-          return this.execBody(node);
-        } finally {
-          this.release(scopes.pop());
-        }
+        const flow = this.execBody(node);
+        this.release(scopes.pop());
+        return flow;
       }
 
       case "declaration":
@@ -548,8 +568,17 @@ export class Interpreter {
         }
       }
 
-      case "for_statement":
-        return this.execFor(node);
+      case "for_statement": {
+        // La variable de boucle (for (int i = ...)) vit dans une portée dédiée.
+        const scopes = this.top.scopes;
+        scopes.push(new Map());
+        const flow = this.execFor(node);
+        this.release(scopes.pop());
+        return flow;
+      }
+
+      case "switch_statement":
+        return this.execSwitch(node);
 
       case "return_statement": {
         const frame = this.top;
@@ -588,33 +617,63 @@ export class Interpreter {
     const body = node.childForFieldName("body");
     if (body === null) throw unsupported("Ce for", node);
 
-    // La variable de boucle (for (int i = ...)) vit dans une portée dédiée.
+    if (init !== null) {
+      if (init.type === "declaration") this.execDeclaration(init);
+      else this.evalExpr(init);
+      this.emit(init.startPosition.row + 1);
+    }
+    for (;;) {
+      this.tick(node);
+      if (condition !== null) {
+        const keepGoing = this.evalExpr(condition) !== 0;
+        this.emit(condition.startPosition.row + 1);
+        if (!keepGoing) return "normal";
+      }
+      const flow = this.execStatement(body);
+      if (flow === "break") return "normal";
+      if (flow === "return") return "return";
+      if (update !== null) {
+        this.evalExpr(update);
+        this.emit(update.startPosition.row + 1);
+      }
+    }
+  }
+
+  /** Saute au bon « case » puis exécute jusqu'au break (sinon on « tombe » dans le cas suivant, comme en C). */
+  private execSwitch(node: SyntaxNode): Flow {
+    const condition = node.childForFieldName("condition");
+    const body = node.childForFieldName("body");
+    if (condition === null || body === null) throw unsupported("Ce switch", node);
+    const type = this.typeOf(condition);
+    if (isFloat(type) || type.endsWith("*")) throw new CompileIssue("switch demande un entier ou un char.", condition);
+    const value = this.evalExpr(condition);
+    this.emit(condition.startPosition.row + 1);
+
+    const cases = body.namedChildren.filter((c) => c.type === "case_statement");
+    const labels = cases.map((c) => {
+      const label = c.childForFieldName("value");
+      return label === null ? null : this.constantValue(label);
+    });
+    let start = labels.indexOf(value);
+    if (start < 0) start = labels.indexOf(null); // default
+    if (start < 0) return "normal";
+
     const scopes = this.top.scopes;
     scopes.push(new Map());
-    try {
-      if (init !== null) {
-        if (init.type === "declaration") this.execDeclaration(init);
-        else this.evalExpr(init);
-        this.emit(init.startPosition.row + 1);
-      }
-      for (;;) {
-        this.tick(node);
-        if (condition !== null) {
-          const keepGoing = this.evalExpr(condition) !== 0;
-          this.emit(condition.startPosition.row + 1);
-          if (!keepGoing) return "normal";
-        }
-        const flow = this.execStatement(body);
-        if (flow === "break") return "normal";
-        if (flow === "return") return "return";
-        if (update !== null) {
-          this.evalExpr(update);
-          this.emit(update.startPosition.row + 1);
+    let result: Flow = "normal";
+    run: for (const clause of cases.slice(start)) {
+      const label = clause.childForFieldName("value");
+      for (const child of clause.namedChildren) {
+        if (label !== null && child.startIndex === label.startIndex) continue;
+        const flow = this.execStatement(child);
+        if (flow !== "normal") {
+          result = flow === "break" ? "normal" : flow;
+          break run;
         }
       }
-    } finally {
-      this.release(scopes.pop());
     }
+    this.release(scopes.pop());
+    return result;
   }
 
   private execDeclaration(node: SyntaxNode): void {
@@ -684,7 +743,10 @@ export class Interpreter {
     initializer: SyntaxNode | null,
     node: SyntaxNode,
   ): void {
-    if (initializer !== null && initializer.type !== "initializer_list") {
+    // char s[] = "abc" ou char s[10] = "abc" : les caractères sont copiés dans le tableau.
+    const text =
+      initializer?.type === "string_literal" && sizeNode !== undefined && type === "char" ? this.literal(initializer) : null;
+    if (initializer !== null && initializer.type !== "initializer_list" && text === null) {
       throw unsupported("Copier une struct ou initialiser un tableau sans accolades", node);
     }
     const items = initializer?.namedChildren.filter((c) => c.type !== "comment") ?? [];
@@ -692,7 +754,7 @@ export class Interpreter {
     if (sizeNode !== undefined) {
       if (isStruct(type)) throw unsupported("Un tableau de struct (utilise un tableau de pointeurs)", node);
       if (sizeNode === null && initializer === null) throw new CompileIssue("Il manque la taille du tableau.", node);
-      length = sizeNode === null ? items.length : this.checkLength(this.evalExpr(sizeNode), node);
+      length = this.checkLength(sizeNode === null ? (text === null ? items.length : text.length + 1) : this.evalExpr(sizeNode), node);
     }
     const base = Math.ceil(this.nextAddress / 8) * 8;
     const object = this.build(name, type, length, base, frame.id);
@@ -706,20 +768,37 @@ export class Interpreter {
       return;
     }
     const slots = (object.rows ?? object.members ?? object.fields) as Variable[];
+    if (text !== null) {
+      this.fillChars(slots, initializer);
+      return;
+    }
     if (object.rows) {
       this.initMatrix(object.rows, items, initializer);
       return;
     }
     if (items.length > slots.length) throw new CompileIssue("Trop de valeurs entre les accolades.", initializer);
-    if (slots.some((c) => c.fields)) throw unsupported("Initialiser avec { } une struct qui contient un tableau", node);
     // Comme en C : les cases non citées d'une liste { ... } valent 0.
     slots.forEach((cell, i) => {
-      this.write(cell, i < items.length ? this.evalTo(cell.type, items[i]) : 0);
+      if (cell.fields) {
+        // Un champ « char nom[20] » initialisé par "Awa".
+        const item = items[i];
+        if (cell.rows || cell.members || (item && item.type !== "string_literal")) {
+          throw unsupported("Cette initialisation d'un champ tableau", node);
+        }
+        this.fillChars(cell.fields, item ?? null);
+      } else {
+        this.write(cell, i < items.length ? this.evalTo(cell.type, items[i]) : 0);
+      }
     });
   }
 
   /** { {1, 2}, {3, 4} } ligne par ligne, ou { 0 } pour tout mettre à zéro. */
   private initMatrix(rows: Variable[], items: SyntaxNode[], node: SyntaxNode): void {
+    if (items.length > 0 && items.every((c) => c.type === "string_literal")) {
+      if (items.length > rows.length) throw new CompileIssue("Trop de chaînes pour ce tableau.", node);
+      rows.forEach((row, i) => this.fillChars(row.fields as Variable[], items[i] ?? null));
+      return;
+    }
     const nested = items.some((c) => c.type === "initializer_list");
     const flat = nested ? [] : items;
     const all = rows.flatMap((r) => r.fields as Variable[]);
@@ -788,7 +867,7 @@ export class Interpreter {
 
   /** Taille d'un champ tableau : elle doit être connue avant l'exécution. */
   private constantValue(node: SyntaxNode): number {
-    if (node.type === "number_literal") return this.parseNumber(node);
+    if (node.type === "number_literal" || node.type === "char_literal") return this.evalExpr(node);
     const known = this.constants.get(node.text);
     if (known !== undefined) return known;
     if (node.type === "parenthesized_expression") return this.constantValue(node.namedChild(0) as SyntaxNode);
@@ -817,7 +896,7 @@ export class Interpreter {
 
   private allocate(frame: FrameState, scope: Map<string, Variable>, name: string, type: CType): Variable {
     const variable: Variable = { type, value: null, address: this.nextAddress, name, frameId: frame.id };
-    this.nextAddress += type.endsWith("*") ? 8 : 4;
+    this.nextAddress += type.endsWith("*") || type === "double" ? 8 : 4;
     scope.set(name, variable);
     this.memory.set(variable.address, variable);
     return variable;
@@ -933,6 +1012,14 @@ export class Interpreter {
 
   private write(variable: Variable, raw: number): number {
     if (variable.fields) throw new Error("écriture dans un agrégat (bug interne)");
+    if (variable.readonly) {
+      throw new RuntimeFault(
+        "READ_ONLY_WRITE",
+        "Une chaîne écrite entre guillemets est en lecture seule : utilise un tableau, char s[] = \"...\".",
+        null,
+        this.line,
+      );
+    }
     variable.value = this.truncate(variable.type, raw);
     this.pending.push({
       type: "WRITE",
@@ -952,7 +1039,10 @@ export class Interpreter {
       case "null":
         return "null";
       case "number_literal":
+        if (!/^[+-]?0[xX]/.test(node.text) && /[.eE]/.test(node.text)) return /[fF]$/.test(node.text) ? "float" : "double";
         return Number(node.text) === 0 ? "null" : "int";
+      case "string_literal":
+        return "char*";
       case "field_expression": {
         const { field: f } = this.fieldInfo(node);
         return f.length === undefined ? f.type : this.pointerTo(f.type, node);
@@ -963,7 +1053,16 @@ export class Interpreter {
         return this.decay(array.slice(0, -1), node);
       }
       case "call_expression":
-        return this.functions.get(field("function").text)?.returnType ?? "int";
+        {
+        const name = field("function").text;
+        return this.functions.get(name)?.returnType ?? (["sqrt", "pow", "fabs", "floor", "ceil"].includes(name) ? "double" : "int");
+      }
+      case "unary_expression":
+        return field("operator").text === "!" ? "int" : this.typeOf(field("argument"));
+      case "binary_expression": {
+        if (!["+", "-", "*", "/"].includes(field("operator").text)) return "int";
+        return this.wider(this.typeOf(field("left")), this.typeOf(field("right")));
+      }
       case "cast_expression":
         return this.sizedType(field("type"));
       case "identifier":
@@ -985,8 +1084,11 @@ export class Interpreter {
       case "assignment_expression":
       case "update_expression":
         return this.typeOf(node.childForFieldName("left") ?? field("argument"));
-      case "conditional_expression":
-        return this.typeOf(field("consequence"));
+      case "conditional_expression": {
+        const yes = this.typeOf(field("consequence"));
+        const no = this.typeOf(field("alternative"));
+        return isFloat(no) ? this.wider(yes, no) : yes;
+      }
       case "comma_expression":
         return this.typeOf(field("right"));
       default:
@@ -997,6 +1099,12 @@ export class Interpreter {
   /** Un tableau dans une expression devient un pointeur vers son premier élément. */
   private decay(type: CType, node: SyntaxNode): CType {
     return isArrayType(type) ? this.pointerTo(elementOf(type), node) : type;
+  }
+
+  /** Conversions usuelles : dès qu'un côté est réel, le calcul est réel. */
+  private wider(a: string, b: string): CType {
+    if (a === "double" || b === "double") return "double";
+    return a === "float" || b === "float" ? "float" : "int";
   }
 
   private checkType(expected: CType, node: SyntaxNode): void {
@@ -1015,6 +1123,8 @@ export class Interpreter {
 
   /** Simule la taille des types C : int sur 32 bits, char sur 8 bits (signé). */
   private truncate(type: CType, n: number): number {
+    if (type === "float") return Math.fround(n);
+    if (type === "double" || type.endsWith("*")) return n;
     return type === "char" ? (n << 24) >> 24 : n | 0;
   }
 
@@ -1095,6 +1205,8 @@ export class Interpreter {
     if (type.endsWith("*")) return 8;
     if (type === "int") return 4;
     if (type === "char") return 1;
+    if (type === "float") return 4;
+    if (type === "double") return 8;
     return this.layout(type, node).size;
   }
 
@@ -1239,6 +1351,15 @@ export class Interpreter {
       case "null":
         return 0;
 
+      case "string_literal":
+        return this.intern(node);
+
+      case "cast_expression": {
+        const type = this.sizedType(node.childForFieldName("type") as SyntaxNode);
+        if (!isCType(type) || isStruct(type)) throw unsupported(`La conversion en « ${type} »`, node);
+        return this.truncate(type, this.evalExpr(node.childForFieldName("value") as SyntaxNode));
+      }
+
       case "identifier":
         if (node.text === "NULL") return 0;
         {
@@ -1334,6 +1455,7 @@ export class Interpreter {
   private parseNumber(node: SyntaxNode): number {
     // La grammaire peut inclure le signe dans le littéral (ex. : -7).
     const text = node.text;
+    if (/^[+-]?(\d+\.\d*|\.\d+|\d+(?=[eE]))([eE][+-]?\d+)?[fFlL]?$/.test(text)) return parseFloat(text);
     const sign = text.startsWith("-") ? -1 : 1;
     const digits = text.replace(/^[+-]/, "");
     if (/^0[xX][0-9a-fA-F]+$/.test(digits)) return (sign * parseInt(digits, 16)) | 0;
@@ -1349,12 +1471,13 @@ export class Interpreter {
     if (op !== "!") this.forbidPointer(arg);
     switch (op) {
       case "-":
-        return -this.evalExpr(arg) | 0;
+        return isFloat(this.typeOf(arg)) ? -this.evalExpr(arg) : -this.evalExpr(arg) | 0;
       case "+":
         return this.evalExpr(arg);
       case "!":
         return this.evalExpr(arg) === 0 ? 1 : 0;
       case "~":
+        if (isFloat(this.typeOf(arg))) throw new CompileIssue("« ~ » ne s'applique pas à un réel.", node);
         return ~this.evalExpr(arg);
       default:
         throw unsupported(`L'opérateur unaire « ${op} » (pointeurs)`, node);
@@ -1379,10 +1502,21 @@ export class Interpreter {
     }
     const l = this.evalExpr(leftNode);
     const r = this.evalExpr(rightNode);
-    return this.applyOperator(op, l, r, node);
+    const real = isFloat(this.typeOf(leftNode)) || isFloat(this.typeOf(rightNode));
+    return this.applyOperator(op, l, r, node, real);
   }
 
-  private applyOperator(op: string, l: number, r: number, node: SyntaxNode): number {
+  private applyOperator(op: string, l: number, r: number, node: SyntaxNode, real = false): number {
+    if (real) {
+      // Comme en C (IEEE 754), diviser un réel par zéro donne « inf », sans arrêter le programme.
+      if (op === "+") return l + r;
+      if (op === "-") return l - r;
+      if (op === "*") return l * r;
+      if (op === "/") return l / r;
+      if (["%", "&", "|", "^", "<<", ">>"].includes(op)) {
+        throw new CompileIssue(`« ${op} » ne s'applique qu'aux entiers.`, node);
+      }
+    }
     switch (op) {
       case "+":
         return (l + r) | 0;
@@ -1456,7 +1590,8 @@ export class Interpreter {
     this.forbidPointer(right);
     const variable = this.locate(left);
     const current = this.read(variable, left);
-    return this.write(variable, this.applyOperator(op.slice(0, -1), current, this.evalExpr(right), node));
+    const real = isFloat(this.typeOf(left)) || isFloat(this.typeOf(right));
+    return this.write(variable, this.applyOperator(op.slice(0, -1), current, this.evalExpr(right), node, real));
   }
 
   // ===================================================================
@@ -1469,6 +1604,12 @@ export class Interpreter {
     const args = node.childForFieldName("arguments");
     if (fn === null || args === null || fn.type !== "identifier") throw unsupported("Cet appel", node);
     if (fn.text === "printf") return this.printf(node, args);
+    if (fn.text === "scanf") return this.scanf(node, args);
+    // Une fonction de l'étudiant qui porte le même nom qu'une fonction standard reste prioritaire.
+    if (!this.functions.has(fn.text)) {
+      const result = this.library(fn.text, node, args.namedChildren.filter((c) => c.type !== "comment"));
+      if (result !== undefined) return result;
+    }
     if (fn.text === "free") return this.free(node, args);
     if (fn.text === "malloc") throw unsupported("malloc sans pointeur pour recevoir le bloc", node);
 
@@ -1500,58 +1641,275 @@ export class Interpreter {
   }
 
   private printf(node: SyntaxNode, args: SyntaxNode): number {
-    const argNodes = args.namedChildren;
+    const argNodes = args.namedChildren.filter((c) => c.type !== "comment");
     const formatNode = argNodes[0];
     if (formatNode === undefined || formatNode.type !== "string_literal") {
       throw unsupported("printf avec un format qui n'est pas une chaîne littérale", node);
     }
-    const format = this.decodeEscapes(formatNode.text.slice(1, -1), formatNode);
+    const format = this.literal(formatNode);
 
-    // Les arguments sont évalués dans l'ordre, les chaînes littérales sont gardées telles quelles.
-    const values: (number | string)[] = argNodes.slice(1).map((arg) =>
-      arg.type === "string_literal" ? this.decodeEscapes(arg.text.slice(1, -1), arg) : this.evalExpr(arg),
-    );
-
-    let next = 0;
-    const text = format.replace(/%([-0]*)(\d*)([a-zA-Z%])/g, (_all, flags: string, width: string, conv: string) => {
+    let next = 1;
+    const specifier = /%([-0+ ]*)(\d*)(?:\.(\d+))?(?:ll|l)?([a-zA-Z%])/g;
+    const text = format.replace(specifier, (_all, flags: string, width: string, precision: string | undefined, conv: string) => {
       if (conv === "%") return "%";
-      const arg = values[next++];
-      if (arg === undefined) {
-        throw new CompileIssue("printf : il manque un argument pour le format.", node);
-      }
+      const arg = argNodes[next++];
+      if (arg === undefined) throw new CompileIssue("printf : il manque un argument pour le format.", node);
       let out: string;
-      switch (conv) {
-        case "d":
-        case "i":
-          out = String(Number(arg) | 0);
-          break;
-        case "u":
-          out = String(Number(arg) >>> 0);
-          break;
-        case "x":
-          out = (Number(arg) >>> 0).toString(16);
-          break;
-        case "c":
-          out = String.fromCharCode(Number(arg) & 0xff);
-          break;
-        case "s":
-          if (typeof arg !== "string") throw unsupported("%s avec autre chose qu'une chaîne littérale", node);
-          out = arg;
-          break;
-        default:
-          throw unsupported(`Le format « %${conv} »`, node);
+      if (conv === "s") {
+        out = this.readString(arg);
+        if (precision !== undefined) out = out.slice(0, Number(precision));
+      } else {
+        const real = isFloat(this.typeOf(arg));
+        const value = this.evalExpr(arg);
+        if ("diuxc".includes(conv) && real) throw new CompileIssue(`printf : « %${conv} » attend un entier, utilise %f pour « ${arg.text} ».`, arg);
+        if ("fge".includes(conv) && !real) throw new CompileIssue(`printf : « %${conv} » attend un réel, « ${arg.text} » est un entier.`, arg);
+        out = this.formatNumber(conv, value, precision, node);
+        if (flags.includes("+") && value >= 0 && "dif".includes(conv)) out = `+${out}`;
       }
       const size = width === "" ? 0 : Number(width);
       if (out.length >= size) return out;
       if (flags.includes("-")) return out.padEnd(size, " ");
-      return flags.includes("0") && conv !== "s" && conv !== "c"
-        ? out.padStart(size, "0")
-        : out.padStart(size, " ");
+      return out.padStart(size, flags.includes("0") && conv !== "s" && conv !== "c" ? "0" : " ");
     });
 
     this.stdout.push(text);
     this.pending.push({ type: "STDOUT", text });
     return text.length;
+  }
+
+  private formatNumber(conv: string, value: number, precision: string | undefined, node: SyntaxNode): string {
+    switch (conv) {
+      case "d":
+      case "i":
+        return String(value | 0);
+      case "u":
+        return String(value >>> 0);
+      case "x":
+        return (value >>> 0).toString(16);
+      case "c":
+        return String.fromCharCode(value & 0xff);
+      case "f":
+        return Number.isFinite(value) ? value.toFixed(Math.min(Number(precision ?? 6), 20)) : String(value).replace("Infinity", "inf");
+      case "g":
+        return String(Number(value.toPrecision(6)));
+      default:
+        throw unsupported(`Le format « %${conv} »`, node);
+    }
+  }
+
+  // ===================================================================
+  // Chaînes de caractères
+  // ===================================================================
+  private literal(node: SyntaxNode): string {
+    return this.decodeEscapes(node.text.slice(1, -1), node);
+  }
+
+  /** Une chaîne littérale vit dans la zone globale, en lecture seule. */
+  private intern(node: SyntaxNode): number {
+    const text = this.literal(node);
+    const name = JSON.stringify(text);
+    const scope = this.globals.scopes[0];
+    const known = scope.get(name);
+    if (known !== undefined) return known.address;
+    const address = Math.ceil(this.nextAddress / 8) * 8;
+    const object = this.build(name, "char", text.length + 1, address, 0);
+    this.nextAddress = address + text.length + 1;
+    object.fields!.forEach((c, i) => Object.assign(c, { value: i < text.length ? text.charCodeAt(i) : 0, readonly: true }));
+    scope.set(name, object);
+    this.trackMemory(object);
+    return address;
+  }
+
+  private fillChars(cells: Variable[], literal: SyntaxNode | null): void {
+    const text = literal === null ? "" : this.literal(literal);
+    if (text.length > cells.length) throw new CompileIssue("La chaîne est plus longue que le tableau.", literal!);
+    cells.forEach((cell, i) => this.write(cell, i < text.length ? text.charCodeAt(i) : 0));
+  }
+
+  /** Les cases à partir d'une adresse : la fin du tableau qui la contient. */
+  private cellsFrom(address: number, node: SyntaxNode): { cells: Variable[]; start: number } {
+    if (address === 0) throw new RuntimeFault("NULL_DEREFERENCE", `« ${node.text} » vaut NULL.`, node, this.line);
+    const first = this.memory.get(address);
+    if (first === undefined) {
+      throw new RuntimeFault("DANGLING_POINTER", `« ${node.text} » désigne une zone qui n'existe plus.`, node, this.line);
+    }
+    if (first.block !== undefined) this.liveBlock(first.block, node);
+    return { cells: first.group ?? [first], start: first.index ?? 0 };
+  }
+
+  private overflow(cells: Variable[], what: string, node: SyntaxNode): RuntimeFault {
+    const start = cells[0].address;
+    return new RuntimeFault("OUT_OF_BOUNDS", what, node, this.line, [start, start + cells.length]);
+  }
+
+  private stringAt(address: number, node: SyntaxNode): string {
+    const { cells, start } = this.cellsFrom(address, node);
+    let text = "";
+    for (let i = start; i < cells.length; i++) {
+      this.tick(node);
+      const code = this.read(cells[i], node);
+      if (code === 0) return text;
+      text += String.fromCharCode(code & 0xff);
+    }
+    throw this.overflow(cells, `« ${node.text} » n'a pas de '\\0' final : la lecture sort du tableau.`, node);
+  }
+
+  private writeString(address: number, text: string, node: SyntaxNode): void {
+    const { cells, start } = this.cellsFrom(address, node);
+    for (let i = 0; i <= text.length; i++) {
+      const cell = cells[start + i];
+      if (cell === undefined) {
+        throw this.overflow(cells, `${text.length + 1} caractères (avec '\\0') ne tiennent pas dans « ${node.text} ».`, node);
+      }
+      this.write(cell, i < text.length ? text.charCodeAt(i) : 0);
+    }
+  }
+
+  private readString(node: SyntaxNode): string {
+    if (node.type === "string_literal") return this.literal(node);
+    if (this.typeOf(node) !== "char*") throw new CompileIssue(`« ${node.text} » n'est pas une chaîne de caractères.`, node);
+    return this.stringAt(this.evalExpr(node), node);
+  }
+
+  /** Fonctions de la bibliothèque standard. undefined : le nom n'en fait pas partie. */
+  private library(name: string, node: SyntaxNode, args: SyntaxNode[]): number | null | undefined {
+    const need = (n: number) => {
+      if (args.length !== n) throw new CompileIssue(`« ${name} » attend ${n} argument(s).`, node);
+    };
+    const num = (i: number) => this.evalExpr(args[i]);
+    switch (name) {
+      case "sqrt": need(1); return Math.sqrt(num(0));
+      case "fabs": need(1); return Math.abs(num(0));
+      case "floor": need(1); return Math.floor(num(0));
+      case "ceil": need(1); return Math.ceil(num(0));
+      case "pow": need(2); return Math.pow(num(0), num(1));
+      case "abs": need(1); return Math.abs(num(0)) | 0;
+      case "strlen": need(1); return this.readString(args[0]).length;
+      case "strcmp": {
+        need(2);
+        const a = this.readString(args[0]);
+        const b = this.readString(args[1]);
+        return a === b ? 0 : a < b ? -1 : 1;
+      }
+      case "strcpy":
+      case "strcat": {
+        need(2);
+        const source = this.readString(args[1]);
+        const address = num(0);
+        const before = name === "strcat" ? this.stringAt(address, args[0]) : "";
+        this.writeString(address, before + source, args[0]);
+        return address;
+      }
+      case "getchar":
+        need(0);
+        this.requireInput(node);
+        return this.consume(this.input[this.inputPos], node).charCodeAt(0);
+      case "fgets": {
+        need(3);
+        const address = num(0);
+        const size = num(1);
+        this.requireInput(node);
+        const rest = this.input.slice(this.inputPos);
+        const line = rest.slice(0, rest.indexOf("\n") + 1 || rest.length).slice(0, Math.max(0, size - 1));
+        this.writeString(address, line, args[0]);
+        this.consume(line, node);
+        return address;
+      }
+      case "fflush": {
+        // fflush(stdin) : usage courant en TD pour jeter la fin de la ligne saisie.
+        if (args[0]?.text === "stdin" && this.inputPos < this.input.length) {
+          const end = this.input.indexOf("\n", this.inputPos);
+          this.inputPos = end < 0 ? this.input.length : end + 1;
+        }
+        return 0;
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  // ===================================================================
+  // Saisie au clavier
+  // ===================================================================
+  private requireInput(node: SyntaxNode): void {
+    if (this.inputPos >= this.input.length) throw new NeedInput(node.startPosition.row + 1);
+  }
+
+  /** Avance dans la saisie ; la ligne tapée apparaît alors à la console, comme dans un terminal. */
+  private consume(text: string, node: SyntaxNode): string {
+    this.tick(node);
+    this.inputPos += text.length;
+    if (this.inputPos > this.echoed) {
+      const end = this.input.indexOf("\n", this.inputPos - 1);
+      const upTo = end < 0 ? this.input.length : end + 1;
+      this.stdout.push(this.input.slice(this.echoed, upTo));
+      this.echoed = upTo;
+    }
+    return text;
+  }
+
+  private skipSpaces(node: SyntaxNode): void {
+    const spaces = /^\s*/.exec(this.input.slice(this.inputPos))![0];
+    if (spaces !== "") this.consume(spaces, node);
+  }
+
+  private scanf(node: SyntaxNode, args: SyntaxNode): number {
+    const argNodes = args.namedChildren.filter((c) => c.type !== "comment");
+    const formatNode = argNodes[0];
+    if (formatNode === undefined || formatNode.type !== "string_literal") {
+      throw unsupported("scanf avec un format qui n'est pas une chaîne littérale", node);
+    }
+    const parts = this.literal(formatNode).match(/%%|%\d*(?:l?[dif]|c|s|u|\[\^[^\]]*\])|\s+|[^%\s]+|%./g) ?? [];
+    let next = 1;
+    let count = 0;
+    for (const part of parts) {
+      if (/^\s+$/.test(part)) {
+        this.skipSpaces(node);
+        continue;
+      }
+      if (!part.startsWith("%") || part === "%%") {
+        const expected = part === "%%" ? "%" : part;
+        this.requireInput(node);
+        if (!this.input.startsWith(expected, this.inputPos)) return count;
+        this.consume(expected, node);
+        continue;
+      }
+      const match = /^%(\d*)(l?[dif]|c|s|u|\[[\s\S]*\])$/.exec(part);
+      if (match === null) throw unsupported(`Le format « ${part} » de scanf`, node);
+      const [, width, conv] = match;
+      const arg = argNodes[next++];
+      if (arg === undefined) throw new CompileIssue("scanf : il manque une variable pour le format.", node);
+      const isText = conv === "s" || conv.startsWith("[");
+      const wanted = isText || conv === "c" ? "char*" : conv === "f" ? "float*" : conv === "lf" ? "double*" : "int*";
+      const actual = this.typeOf(arg);
+      if (actual !== wanted) {
+        const hint = actual.endsWith("*")
+          ? `« %${conv} » attend « ${wanted} » mais « ${arg.text} » est « ${actual} ».`
+          : `il manque sans doute le & : écris &${arg.text}.`;
+        throw new CompileIssue(`scanf : ${hint}`, arg);
+      }
+      const address = this.evalExpr(arg);
+      if (conv !== "c" && !conv.startsWith("[")) this.skipSpaces(node);
+      this.requireInput(node);
+      const rest = this.input.slice(this.inputPos, width === "" ? undefined : this.inputPos + Number(width));
+      let pattern: RegExp;
+      if (conv === "c") pattern = /^[\s\S]/;
+      else if (conv === "s") pattern = /^\S+/;
+      else if (conv.startsWith("[")) pattern = new RegExp(`^[^${conv.slice(2, -1).replace(/[\\\]^-]/g, "\\$&")}]+`);
+      else if (conv.endsWith("f")) pattern = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?/;
+      else pattern = /^[+-]?\d+/;
+      const read = pattern.exec(rest)?.[0];
+      if (read === undefined) return count; // saisie du mauvais type : la variable n'est pas modifiée
+      this.consume(read, node);
+      if (isText) this.writeString(address, read, arg);
+      else {
+        const { cells, start } = this.cellsFrom(address, arg);
+        this.write(cells[start], conv === "c" ? read.charCodeAt(0) : Number(read));
+      }
+      this.pending.push({ type: "INPUT", text: read });
+      count++;
+    }
+    return count;
   }
 
   /** Transforme les séquences d'échappement C (\n, \t, \\, \", \') en vrais caractères. */

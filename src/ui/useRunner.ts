@@ -16,14 +16,14 @@ export type RunnerState = {
 
 const initial: RunnerState = { status: "idle", trace: null, diagnostics: [], ranSource: null };
 
-export function useRunner(): RunnerState & { run: (source: string) => Promise<void> } {
+export function useRunner(): RunnerState & { run: (source: string, stdin?: string) => Promise<void> } {
   const [state, setState] = useState<RunnerState>(initial);
   const lastRun = useRef(0);
 
-  const run = useCallback(async (source: string) => {
+  const run = useCallback(async (source: string, stdin = "") => {
     const id = ++lastRun.current;
     setState((s) => ({ ...s, status: "running" }));
-    const result = await engine.run(source);
+    const result = await engine.run(source, stdin);
     if (id !== lastRun.current) return; // une exécution plus récente a pris la place
     setState(
       result.ok

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "vitest",
+    "test": "vitest --maxWorkers=2",
     "copy-wasm": "node scripts/copy-wasm.mjs"
   },
   "devDependencies": {
