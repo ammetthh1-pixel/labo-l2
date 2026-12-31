@@ -51,8 +51,8 @@ int main() { struct P *h = malloc(sizeof(struct P)); int *k = &h->y; h = NULL; *
     expect((await run(T + "int main() { P s; return s.x; }")).error).toBe("UNINITIALIZED_READ");
   });
 
-  it("refuse la copie d'une struct entière", async () => {
-    const r = await run("typedef struct { int x; } P;\nint main() { P a = {1}; P b; b = a; return 0; }");
-    expect(r.diag).toContain("pas encore supporté");
+  it("copie une struct entière", async () => {
+    const r = await run('typedef struct { int x; } P;\nint main() { P a = {1}; P b; b = a; b.x = 2; printf("%d%d", a.x, b.x); return 0; }');
+    expect(r.out).toBe("12");
   });
 });

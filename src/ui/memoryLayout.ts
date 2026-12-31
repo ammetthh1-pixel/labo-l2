@@ -158,6 +158,7 @@ export function layoutMemory(snapshot: Snapshot): Layout {
   // Une adresse en cours de retour (pas encore rangée chez l'appelant) n'est pas perdue.
   for (const event of snapshot.events) {
     if (event.type === "RETURN" && event.returnValue !== undefined && visit(target(event.returnValue), 0)) row++;
+    for (const address of event.type === "RETURN" ? (event.pointers ?? []) : []) if (visit(address, 0)) row++;
   }
   const globals = snapshot.globals ? [snapshot.globals] : [];
   for (const frame of [...globals, ...snapshot.stack]) {

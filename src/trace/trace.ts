@@ -68,7 +68,15 @@ export type ErrorCode =
 /** Événement atomique : « pourquoi » la mémoire a changé. */
 export type TraceEvent =
   | { type: "CALL"; functionName: string; frameId: number }
-  | { type: "RETURN"; functionName: string; frameId: number; returnValue?: Value }
+  | {
+      type: "RETURN";
+      functionName: string;
+      frameId: number;
+      returnValue?: Value;
+      /** Type de la struct renvoyée par valeur, et les adresses qu'elle contient. */
+      struct?: string;
+      pointers?: Address[];
+    }
   | { type: "WRITE"; target: WriteTarget; value: Value }
   | { type: "ALLOC"; address: Address; size: number; typeName: string }
   | { type: "FREE"; address: Address }

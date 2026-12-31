@@ -61,6 +61,7 @@ export function describeEvent(event: TraceEvent): string {
     case "CALL":
       return `Appel de ${event.functionName}() : un nouveau cadre (n°${event.frameId}) est empilé.`;
     case "RETURN":
+      if (event.struct) return `${event.functionName}() renvoie une copie d'une ${event.struct}. Son cadre est dépilé.`;
       return event.returnValue === undefined
         ? `${event.functionName}() se termine sans valeur. Son cadre est dépilé.`
         : `${event.functionName}() se termine et renvoie ${formatValue(event.returnValue)}. Son cadre est dépilé.`;

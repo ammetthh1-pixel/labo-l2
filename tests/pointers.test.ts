@@ -27,6 +27,7 @@ printf("%d %d", a, b); return 0; }`);
   });
   it("refuse les types incompatibles et le calcul sur pointeurs", async () => {
     expect((await run("int main() { int a = 1; int *p = a; return 0; }")).diag).toContain("incompatibles");
-    expect((await run("int main() { int a = 1; int *p = &a; p++; return 0; }")).diag).toContain("pas encore supporté");
+    expect((await run("int main() { int a = 1; int *p = &a; p = p * 2; return 0; }")).diag).toContain("pas encore supporté");
+    expect((await run("int main() { int a = 1; int *p = &a; p++; return 0; }")).error).toBe("OUT_OF_BOUNDS");
   });
 });

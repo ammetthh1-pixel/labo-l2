@@ -145,6 +145,21 @@ int main() {
     code: "#include <stdio.h>\n#include <string.h>\n\nint main() {\n    char mot[] = \"laboratoire\";\n    int n = strlen(mot);\n    for (int i = 0; i < n / 2; i++) {\n        char t = mot[i];\n        mot[i] = mot[n - 1 - i];\n        mot[n - 1 - i] = t;\n    }\n    printf(\"%s (%d lettres)\\n\", mot, n);\n    return 0;\n}\n",
   },
   {
+    id: "struct-valeur",
+    title: "Structures : passage et retour par valeur",
+    code: "#include <stdio.h>\n\ntypedef struct {\n    int x;\n    int y;\n} Point;\n\nPoint creer(int x, int y) {\n    Point p = {x, y};\n    return p;\n}\n\nvoid sansEffet(Point p) {\n    p.x = 99;\n}\n\nint main() {\n    Point a = creer(1, 2);\n    Point b = a;\n    b.y = 50;\n    sansEffet(a);\n    printf(\"a = (%d, %d)  b = (%d, %d)\\n\", a.x, a.y, b.x, b.y);\n    return 0;\n}\n",
+  },
+  {
+    id: "arithmetique",
+    title: "Calcul sur les pointeurs",
+    code: "#include <stdio.h>\n\nint main() {\n    int t[5] = {4, 8, 15, 16, 23};\n    int somme = 0;\n    for (int *p = t; p < t + 5; p++) {\n        somme += *p;\n    }\n    printf(\"somme = %d, t[2] = %d\\n\", somme, *(t + 2));\n    return 0;\n}\n",
+  },
+  {
+    id: "tableau-struct",
+    title: "Tableau de structures",
+    code: "#include <stdio.h>\n#include <string.h>\n\ntypedef struct {\n    char nom[10];\n    float note;\n} Etudiant;\n\nint main() {\n    Etudiant classe[3] = {{\"Awa\", 14.5}, {\"Modou\", 11}, {\"Fatou\", 17}};\n    Etudiant meilleur = classe[0];\n    for (int i = 1; i < 3; i++) {\n        if (classe[i].note > meilleur.note) meilleur = classe[i];\n    }\n    printf(\"Meilleur : %s (%.1f)\\n\", meilleur.nom, meilleur.note);\n    return 0;\n}\n",
+  },
+  {
     id: "erreur-fuite",
     title: "Erreur : fuite mémoire",
     expectedError: "LEAK",
